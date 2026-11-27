@@ -1,0 +1,216 @@
+#!/usr/bin/env bash
+# TsvBench runner.
+#   run-tsvbench.sh <label> [--scenes list,web] [--duration 15] [--warmup 2]
+#                   [--orientation portrait|landscape|any] [--overlay] [--no-install]
+#       install the APK, run all (or the given) scenes unattended, pull the JSON to
+#       $OUTDIR/<label>.json and print a summary table.
+#   run-tsvbench.sh summary <file.json>
+#   run-tsvbench.sh compare <a.json> <b.json>
+# Env: ADB (default adb), ANDROID_SERIAL (device select),
+#      APK (default: newest TsvBench*.apk in the current directory, else next to this script),
+#      OUTDIR (default ./results), TIMEOUT (s, default auto).
+# Each run gets a unique run id; only the DONE line and JSON carrying this label AND run id
+# are accepted, so lines and files from earlier runs can't be picked up.
+set -euo pipefail
+HERE="$(cd "$(dirname "$0")" && pwd)"
+ADB="${ADB:-adb}"
+if [ -z "${APK:-}" ]; then
+  APK="$(ls -t ./TsvBench*.apk "$HERE"/TsvBench*.apk 2>/dev/null | head -1 || true)"
+fi
+PKG=org.tsv.bench
+OUTDIR="${OUTDIR:-./results}"
+
+py() { python3 -I - "$@"; }
+
+# Shared Python helpers: field access with v1 (first release) compatibility.
+read -r -d '' PYLIB <<'EOF' || true
+import json, sys
+def g(o, path):
+    for k in path.split('.'):
+        if not isinstance(o, dict) or k not in o: return None
+        o = o[k]
+    return o if isinstance(o, (int, float, str)) else None
+def ver(s):
+    return s.get('version', 1) if isinstance(s, dict) else 1
+def m(s, key):
+    """Metric by logical name. v1 files lack interval/cpu stats and their jank_pct meant
+    'latency > 16.7 ms', so those come back as None ('-')."""
+    v2 = ver(s) >= 2
+    if key == 'fps': return g(s, 'fps')
+    if key == 'jank': return g(s, 'jank_pct') if v2 else None
+    if key == 'gapjank':
+        if v2: return g(s, 'gap_jank_pct')
+        fl, fr = g(s, 'frame_gaps_long'), g(s, 'frames')
+        return 100.0 * fl / fr if fl is not None and fr else None
+    if key == 'deadline': return g(s, 'over_deadline_pct')
+    if key == 'miss': return g(s, 'frame_gaps_missed_vsyncs')
+    if key == 'mainmiss': return g(s, 'choreographer.missed_vsyncs')
+    if key.startswith('iv'): return g(s, 'frame_interval_ms.' + key[2:]) if v2 else None
+    if key.startswith('cpu'): return g(s, 'cpu_ms.' + key[3:]) if v2 else None
+    if key.startswith('gpu'): return g(s, 'gpu_ms.' + key[3:])
+    if key.startswith('lat'): return g(s, ('latency_ms.' if v2 else 'total_ms.') + key[3:])
+    return g(s, key)
+def f(v, n=1):
+    return '-' if v is None else (f'{v:.{n}f}' if isinstance(v, (int, float)) else str(v))
+EOF
+
+summary() {
+py "$1" <<EOF
+$PYLIB
+d = json.load(open(sys.argv[1]))
+b = d.get('build', {})
+print(f"label={d.get('label')}  run={d.get('run_id', '-')}  time={d.get('time')}  format v{d.get('version', 1)}")
+print(f"{b.get('display')}  {f(d.get('refresh_hz'))} Hz  warmup={d.get('warmup_ms')} ms  duration={d.get('duration_ms')} ms  orientation={d.get('orientation')}  overlay={d.get('overlay', False)}")
+cols = [('scene', None, 0), ('fps', 'fps', 1), ('jank%', 'jank', 1), ('miss', 'miss', 0),
+        ('iv p90', 'ivp90', 1), ('iv p99', 'ivp99', 1), ('cpu p50', 'cpup50', 1), ('cpu p90', 'cpup90', 1),
+        ('gpu p50', 'gpup50', 1), ('gpu p90', 'gpup90', 1), ('lat p50*', 'latp50', 1)]
+rows = []
+for s in d.get('scenes', []):
+    rows.append([s.get('scene')] + [f(m(s, k), n) for _, k, n in cols[1:]])
+hdr = [c[0] for c in cols]
+w = [max(len(str(r[i])) for r in rows + [hdr]) for i in range(len(hdr))]
+print('  '.join(h.rjust(w[i]) if i else h.ljust(w[i]) for i, h in enumerate(hdr)))
+for r in rows:
+    print('  '.join(str(c).rjust(w[i]) if i else str(c).ljust(w[i]) for i, c in enumerate(r)))
+print("  jank% = frames seen as a hitch (gap >= 1.5 periods or past the frame deadline); miss = missed vsyncs;")
+print("  iv = interval between produced frames (ms); * lat = latency (vsync -> GPU done), NOT a jank measure.")
+if ver(d) < 2:
+    print("  (v1 file: jank%, interval and cpu are not available; '-' shown)")
+for s in d.get('scenes', []):
+    e = s.get('extra') or {}
+    if 'raf' in e:
+        r = e['raf']
+        print(f"  web rAF: fps {f(r.get('fps'))}  p50 {f(r.get('p50'))}  p90 {f(r.get('p90'))}  p99 {f(r.get('p99'))}"
+              f"  >16.7 {f(r.get('over16_pct'))}%  >25 {f(r.get('over25_pct'))}%  >33 {f(r.get('over33_pct'))}%")
+    if 'rendered' in e:
+        print(f"  video: {f(e.get('render_fps'))} fps shown, rendered={e.get('rendered')} late-drop={e.get('dropped_late')}"
+              f" comp-drop={e.get('dropped_compositor')} long-gaps={e.get('render_long_intervals')}"
+              f" src={e.get('source', '-')} enc={e.get('encoder')} dec={e.get('decoder')}")
+    if 'surface_a_fps' in e:
+        print(f"  layers: SurfaceView A {f(e.get('surface_a_fps'))} fps")
+    if s.get('error'):
+        print(f"  {s.get('scene')}: ERROR {s['error']}")
+        for a in e.get('attempts', []):
+            print(f"    attempt {a.get('path')} ({a.get('codec')}): step '{a.get('step')}' {a.get('ms')} ms"
+                  f" samples={a.get('samples')} {a.get('error') or ''}")
+EOF
+}
+
+compare() {
+py "$1" "$2" <<EOF
+$PYLIB
+a, b = (json.load(open(p)) for p in sys.argv[1:3])
+# (label, key, lower_is_better)
+metrics = [('fps', 'fps', False), ('jank %', 'jank', True), ('gap jank %', 'gapjank', True),
+    ('deadline-late %', 'deadline', True), ('missed vsyncs', 'miss', True),
+    ('main-thr missed', 'mainmiss', True),
+    ('interval p50', 'ivp50', True), ('interval p90', 'ivp90', True), ('interval p99', 'ivp99', True),
+    ('cpu p50', 'cpup50', True), ('cpu p90', 'cpup90', True),
+    ('gpu p50', 'gpup50', True), ('gpu p90', 'gpup90', True),
+    ('latency p50 *', 'latp50', True), ('latency p99 *', 'latp99', True),
+    ('rAF fps', 'extra.raf.fps', False), ('rAF p50', 'extra.raf.p50', True), ('rAF p90', 'extra.raf.p90', True),
+    ('rAF p99', 'extra.raf.p99', True), ('rAF >25 %', 'extra.raf.over25_pct', True),
+    ('rAF >33 %', 'extra.raf.over33_pct', True),
+    ('SV A fps', 'extra.surface_a_fps', False),
+    ('video fps', 'extra.render_fps', False), ('video late-drop', 'extra.dropped_late', True),
+    ('video comp-drop', 'extra.dropped_compositor', True), ('video long gaps', 'extra.render_long_intervals', True)]
+for side, d in (('A', a), ('B', b)):
+    print(f"{side} = {d.get('label')}  ({d.get('build', {}).get('display')}, format v{d.get('version', 1)})")
+print("* latency = intended vsync -> GPU done, includes pipelining; NOT a jank measure. '-' = not in that file.")
+sa = {s.get('scene'): s for s in a.get('scenes', [])}
+sb = {s.get('scene'): s for s in b.get('scenes', [])}
+order = [s for s in sa] + [s for s in sb if s not in sa]
+for sc in order:
+    x, y = sa.get(sc, {}), sb.get(sc, {})
+    print(f"\n[{sc}]")
+    print(f"  {'metric':<17}{'A':>9}{'B':>9}{'B-A':>9}{'%':>8}")
+    for name, key, lower in metrics:
+        va, vb = m(x, key), m(y, key)
+        if va is None and vb is None: continue
+        if va is not None and vb is not None:
+            dd = vb - va
+            pct = f'{100*dd/va:+.0f}%' if va else ''
+            mark = '' if abs(dd) < 1e-9 else ('  better' if (dd < 0) == lower else '  worse')
+            print(f"  {name:<17}{f(va):>9}{f(vb):>9}{dd:>+9.1f}{pct:>8}{mark}")
+        else:
+            print(f"  {name:<17}{f(va):>9}{f(vb):>9}")
+    for side, s in (('A', x), ('B', y)):
+        if s.get('error'): print(f"  {side} error: {s['error']}")
+EOF
+}
+
+case "${1:-}" in
+  ""|-h|--help) sed -n '2,13p' "$0"; exit 0;;
+  summary) summary "$2"; exit 0;;
+  compare) compare "$2" "$3"; exit 0;;
+esac
+
+LABEL="$1"; shift
+[[ "$LABEL" =~ ^[A-Za-z0-9._-]+$ ]] || { echo "label must be [A-Za-z0-9._-]+" >&2; exit 2; }
+AMARGS=(); INSTALL=1; SCENES=""; DUR=15; WARM=2
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --scenes) SCENES="$2"; AMARGS+=(--es scenes "$2"); shift 2;;
+    --duration) DUR="$2"; AMARGS+=(--ei duration "$2"); shift 2;;
+    --warmup) WARM="$2"; AMARGS+=(--ei warmup "$2"); shift 2;;
+    --orientation) AMARGS+=(--es orientation "$2"); shift 2;;
+    --overlay) AMARGS+=(--ez overlay true); shift;;
+    --no-install) INSTALL=0; shift;;
+    *) echo "unknown option $1" >&2; exit 2;;
+  esac
+done
+NSC=6; [ -n "$SCENES" ] && NSC=$(awk -F, '{print NF}' <<<"$SCENES")
+# Video adds up to ~25 s of clip generation/decoder start.
+TIMEOUT="${TIMEOUT:-$(( NSC * (DUR + WARM + 15) + 90 ))}"
+RUNID="$(date +%Y%m%d%H%M%S)-$$-$RANDOM"
+
+mkdir -p "$OUTDIR"
+OUT="$OUTDIR/$LABEL.json"
+LOG="$OUTDIR/$LABEL.logcat.txt"
+TMP="$(mktemp "$OUTDIR/.$LABEL.XXXXXX.json")"
+
+"$ADB" get-state >/dev/null
+if [ "$INSTALL" = 1 ]; then
+  [ -n "$APK" ] && [ -f "$APK" ] || { echo "APK not found: ${APK:-none} (set APK=/path/to/TsvBench.apk or use --no-install)" >&2; exit 1; }
+  "$ADB" install -r "$APK"
+fi
+"$ADB" shell am force-stop "$PKG"
+SINCE="$("$ADB" shell "date '+%m-%d %H:%M:%S.000'" | tr -d '\r')"
+"$ADB" logcat -v brief -T "$SINCE" -s TsvBench:I TsvBench:W > "$LOG" 2>&1 &
+LCPID=$!
+trap 'kill $LCPID 2>/dev/null || true; rm -f "$TMP"' EXIT
+"$ADB" shell am start -W -n "$PKG/.MainActivity" --ez autorun true --es label "$LABEL" \
+  --es runid "$RUNID" "${AMARGS[@]}" >/dev/null
+
+echo "running $LABEL (run $RUNID, timeout ${TIMEOUT}s), log: $LOG"
+DEV=""; STARTED=0
+for ((i = 0; i < TIMEOUT; i++)); do
+  if [ "$STARTED" = 0 ] && grep -qF "AUTORUN label=$LABEL run=$RUNID " "$LOG" 2>/dev/null; then STARTED=1; fi
+  if [ "$STARTED" = 0 ] && [ "$i" -ge 30 ]; then
+    echo "app did not start run $RUNID within 30 s (see $LOG)" >&2; exit 1
+  fi
+  LINE="$(grep -F "DONE label=$LABEL run=$RUNID file=" "$LOG" 2>/dev/null | tail -1 || true)"
+  if [ -n "$LINE" ]; then
+    DEV="$(sed 's/.*DONE label=[^ ]* run=[^ ]* file=//' <<<"$LINE" | tr -d '\r')"
+    break
+  fi
+  { grep -F "RESULT label=$LABEL run=$RUNID " "$LOG" 2>/dev/null || true; } | tail -1 \
+    | sed 's/.* scene=\([a-z]*\).*/\r  done: \1/' | tr -d '\n'
+  sleep 1
+done
+echo
+[ -n "$DEV" ] || { echo "timed out waiting for 'DONE label=$LABEL run=$RUNID' (see $LOG)" >&2; exit 1; }
+[ "$DEV" != "null" ] || { echo "app could not write results (see $LOG)" >&2; exit 1; }
+
+if ! "$ADB" pull "$DEV" "$TMP" >/dev/null 2>&1; then
+  "$ADB" exec-out cat "$DEV" > "$TMP" || true
+fi
+if ! python3 -I -c '
+import json, sys
+d = json.load(open(sys.argv[1]))
+sys.exit(0 if d.get("label") == sys.argv[2] and d.get("run_id") == sys.argv[3] else 3)' "$TMP" "$LABEL" "$RUNID"; then
+  echo "pulled file is missing, unreadable or from another run: $DEV (try: adb root, then rerun)" >&2; exit 1
+fi
+mv "$TMP" "$OUT"
+echo "saved $OUT"
+summary "$OUT"

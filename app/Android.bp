@@ -1,0 +1,17 @@
+// TsvBench: self-driven UI smoothness benchmark (standalone APK, install with adb).
+// Deliberately NOT in PRODUCT_PACKAGES. Build with `m TsvBench`.
+android_app {
+    name: "TsvBench",
+    srcs: ["src/**/*.java"],
+    resource_dirs: ["res"],
+    asset_dirs: ["assets"],
+    sdk_version: "current",
+    min_sdk_version: "34",
+    platform_apis: false,
+    dex_preopt: {
+        enabled: false,
+    },
+    optimize: {
+        enabled: false,
+    },
+}

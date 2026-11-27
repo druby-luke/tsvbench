@@ -1,0 +1,114 @@
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>TsvBench dashboard</title>
+<style>
+  :root { --bg:#111418; --card:#1c2128; --fg:#e6e6e6; --dim:#8b949e; --acc:#58a6ff; }
+  * { box-sizing: border-box; }
+  html, body { margin:0; background:var(--bg); color:var(--fg);
+    font-family: sans-serif; }
+  header { position: sticky; top:0; z-index:5; display:flex; justify-content:space-between;
+    align-items:center; padding:16px 20px; background:rgba(17,20,24,0.85);
+    backdrop-filter: blur(6px); border-bottom:1px solid #2a2f36; }
+  #clock { font-size:40px; font-variant-numeric: tabular-nums; }
+  .grid { display:grid; grid-template-columns: repeat(2, 1fr); gap:12px; padding:12px; }
+  .card { background:var(--card); border-radius:14px; padding:14px; min-height:150px;
+    box-shadow: 0 4px 14px rgba(0,0,0,0.4); position:relative; overflow:hidden; }
+  .card h3 { margin:0 0 6px 0; font-size:16px; color:var(--dim); font-weight:normal; }
+  .card .v { font-size:34px; }
+  .pulse { animation: pulse 2s ease-in-out infinite; }
+  @keyframes pulse { 0%,100% { transform: scale(1); } 50% { transform: scale(0.96); } }
+  .spin { position:absolute; right:14px; top:14px; width:36px; height:36px; border-radius:50%;
+    border:4px solid #30363d; border-top-color: var(--acc); animation: spin 1.2s linear infinite; }
+  @keyframes spin { to { transform: rotate(360deg); } }
+  .bar { height:8px; background:#30363d; border-radius:4px; overflow:hidden; margin-top:12px; }
+  .bar i { display:block; height:100%; width:40%; background:var(--acc);
+    animation: slide 2.5s ease-in-out infinite alternate; }
+  @keyframes slide { from { transform: translateX(-10%); } to { transform: translateX(160%); } }
+  .glow { animation: glow 3s ease-in-out infinite; }
+  @keyframes glow { 0%,100% { opacity:1; } 50% { opacity:0.55; } }
+  .wide { grid-column: span 2; }
+  .ticker { height:260px; overflow:hidden; position:relative; }
+  .ticker ul { list-style:none; margin:0; padding:0; animation: tick 20s linear infinite; }
+  .ticker li { padding:10px 4px; border-bottom:1px solid #2a2f36; display:flex;
+    justify-content:space-between; }
+  @keyframes tick { from { transform: translateY(0); } to { transform: translateY(-50%); } }
+  .chart { display:flex; align-items:flex-end; gap:4px; height:120px; }
+  .chart b { flex:1; background:linear-gradient(#58a6ff,#1f6feb); border-radius:3px 3px 0 0;
+    animation: grow 1.8s ease-in-out infinite alternate; transform-origin: bottom; }
+  @keyframes grow { from { transform: scaleY(0.35); } to { transform: scaleY(1); } }
+  footer { padding:40px 20px; color:var(--dim); }
+</style>
+</head>
+<body>
+<header><div><div style="color:var(--dim)">Home</div><div>Dashboard</div></div>
+  <div id="clock">00:00:00</div></header>
+<main id="main"></main>
+<footer>TsvBench static dashboard (no network).</footer>
+<script>
+(function () {
+  // Deterministic content.
+  var names = ['Living room','Kitchen','Hallway','Bedroom','Office','Garage','Garden','Bathroom'];
+  var kinds = ['Temperature','Humidity','Power','Light','CO2','Motion'];
+  var html = '';
+  for (var s = 0; s < 6; s++) {
+    html += '<section class="grid">';
+    for (var c = 0; c < 6; c++) {
+      var i = s * 6 + c;
+      var cls = ['card'];
+      if (i % 3 === 0) cls.push('pulse');
+      if (i % 4 === 1) cls.push('glow');
+      html += '<div class="' + cls.join(' ') + '"><h3>' + names[i % 8] + ' · ' +
+        kinds[i % 6] + '</h3><div class="v">' + ((i * 37) % 300 / 10 + 10).toFixed(1) +
+        '</div>' + (i % 2 ? '<div class="spin"></div>' : '') +
+        '<div class="bar"><i style="animation-delay:-' + (i % 5) * 0.4 + 's"></i></div></div>';
+    }
+    html += '<div class="card wide"><h3>Energy</h3><div class="chart">';
+    for (var b = 0; b < 24; b++) html += '<b style="height:' + (30 + (b * 29 + s * 11) % 70) +
+      '%;animation-delay:-' + (b % 6) * 0.3 + 's"></b>';
+    html += '</div></div>';
+    html += '<div class="card wide ticker"><h3>Log</h3><ul>';
+    var rows = '';
+    for (var r = 0; r < 20; r++) rows += '<li><span>event.' + (s * 20 + r) + ' ' +
+      names[r % 8] + '</span><span>' + (r * 3 % 60) + ' s</span></li>';
+    html += rows + rows + '</ul></div>';
+    html += '</section>';
+  }
+  document.getElementById('main').innerHTML = html;
+
+  var clock = document.getElementById('clock');
+  function two(n) { return (n < 10 ? '0' : '') + n; }
+  function updClock() {
+    var d = new Date();
+    clock.textContent = two(d.getHours()) + ':' + two(d.getMinutes()) + ':' + two(d.getSeconds());
+  }
+  updClock();
+  setInterval(updClock, 1000);
+
+  // Auto-scroll: triangle path, 600 px/s, a function of time only.
+  var SPEED = 600, t0 = -1, measuring = false, last = -1, iv = [];
+  function frame(ts) {
+    if (t0 < 0) t0 = ts;
+    if (measuring) {
+      if (last >= 0) iv.push(Math.round((ts - last) * 100) / 100);
+      last = ts;
+    }
+    var max = Math.max(1, document.documentElement.scrollHeight - window.innerHeight);
+    var leg = Math.min(max, 6000);
+    var d = ((ts - t0) / 1000 * SPEED) % (2 * leg);
+    window.scrollTo(0, d < leg ? d : 2 * leg - d);
+    requestAnimationFrame(frame);
+  }
+  requestAnimationFrame(frame);
+
+  window.tsvStart = function () { iv = []; last = -1; measuring = true; };
+  window.tsvStop = function () {
+    measuring = false;
+    TsvBenchJs.report(JSON.stringify(iv));
+  };
+})();
+</script>
+</body>
+</html>
