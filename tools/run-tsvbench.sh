@@ -176,7 +176,7 @@ if [ "$INSTALL" = 1 ]; then
 fi
 "$ADB" shell am force-stop "$PKG"
 SINCE="$("$ADB" shell "date '+%m-%d %H:%M:%S.000'" | tr -d '\r')"
-"$ADB" logcat -v brief -T "$SINCE" -s TsvBench:I TsvBench:W > "$LOG" 2>&1 &
+"$ADB" logcat -v brief -T "$SINCE" -s TsvBench:I > "$LOG" 2>&1 &
 LCPID=$!
 trap 'kill $LCPID 2>/dev/null || true; rm -f "$TMP"' EXIT
 "$ADB" shell am start -W -n "$PKG/.MainActivity" --ez autorun true --es label "$LABEL" \
