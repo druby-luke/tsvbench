@@ -2,12 +2,14 @@ package org.tsv.bench;
 
 import android.app.Activity;
 import android.content.Intent;
+import android.net.Uri;
 import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
 import android.os.Build;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
+import android.provider.Settings;
 import android.text.SpannableStringBuilder;
 import android.text.Spanned;
 import android.text.style.AbsoluteSizeSpan;
@@ -47,6 +49,7 @@ import java.util.Map;
  *   am start -n org.tsv.bench/.MainActivity --ez autorun true --es label NAME [--es runid ID]
  *      [--ei duration 15] [--ei warmup 2] [--es scenes list,layers,...]
  *      [--es orientation portrait] [--ez overlay true]
+ *      [--ez guided true] [--ez force_auto true]          (brightness scene, see README)
  * When a run finishes: JSON in getExternalFilesDir(), logcat
  *   "TsvBench: DONE label=<label> run=<runid> file=<path>".
  */
@@ -70,6 +73,8 @@ public class MainActivity extends Activity {
     private String runId = "";
     private String orientation = "portrait";
     private boolean overlay;
+    private boolean guided = true, forceAuto = true;   // brightness scene: UI defaults
+    private Button writeSettingsBtn;
     private int warmupMs = 2000, durationMs = 15000;
     private long runStartMs;
     private TextView info, status;
@@ -79,9 +84,19 @@ public class MainActivity extends Activity {
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+        // Undo a temporary adaptive-brightness switch left by a killed brightness test.
+        if (!BrightnessSceneActivity.active) BrightnessProbe.restorePending(this);
         setContentView(buildUi());
         loadLastResults();
         if (savedInstanceState == null) handleIntent(getIntent());
+    }
+
+    @Override
+    protected void onResume() {
+        super.onResume();
+        if (writeSettingsBtn != null) {
+            writeSettingsBtn.setVisibility(Settings.System.canWrite(this) ? View.GONE : View.VISIBLE);
+        }
     }
 
     @Override
@@ -108,18 +123,22 @@ public class MainActivity extends Activity {
         durationMs = 1000 * i.getIntExtra("duration", 15);
         warmupMs = 1000 * i.getIntExtra("warmup", 2);
         overlay = i.getBooleanExtra("overlay", false);
+        // Brightness scene: passive and observe-only unless asked otherwise.
+        guided = i.getBooleanExtra("guided", false);
+        forceAuto = i.getBooleanExtra("force_auto", false);
         String o = i.getStringExtra("orientation");
         if (o != null) orientation = o;
         SceneActivity.applyOrientation(this, orientation);
         List<String> ids = new ArrayList<>();
         String sc = i.getStringExtra("scenes");
         if (sc == null || sc.isEmpty()) {
-            for (Bench.Scene s : Bench.SCENES) ids.add(s.id);
+            for (Bench.Scene s : Bench.SCENES) if (s.inAll) ids.add(s.id);
         } else {
             for (String s : sc.split(",")) if (Bench.find(s.trim()) != null) ids.add(s.trim());
         }
         Log.i(Bench.TAG, "AUTORUN label=" + label + " run=" + runId + " scenes=" + String.join(",", ids)
-                + " duration_ms=" + durationMs + " warmup_ms=" + warmupMs + " overlay=" + overlay);
+                + " duration_ms=" + durationMs + " warmup_ms=" + warmupMs + " overlay=" + overlay
+                + " guided=" + guided + " force_auto=" + forceAuto);
         info.setText(buildInfo());
         // Let the launch animation and first layout settle before the first scene.
         main.postDelayed(() -> startRun(ids), 1500);
@@ -185,8 +204,10 @@ public class MainActivity extends Activity {
         all.setOnClickListener(v -> {
             label = "manual";
             runId = String.valueOf(System.currentTimeMillis());
+            guided = true;
+            forceAuto = true;
             List<String> ids = new ArrayList<>();
-            for (Bench.Scene s : Bench.SCENES) ids.add(s.id);
+            for (Bench.Scene s : Bench.SCENES) if (s.inAll) ids.add(s.id);
             startRun(ids);
         });
         LinearLayout.LayoutParams alp = new LinearLayout.LayoutParams(-1, ViewGroup.LayoutParams.WRAP_CONTENT);
@@ -208,6 +229,8 @@ public class MainActivity extends Activity {
             b.setOnClickListener(v -> {
                 label = "manual-" + s.id;
                 runId = String.valueOf(System.currentTimeMillis());
+                guided = true;      // the brightness test from the UI is the guided one
+                forceAuto = true;   // (adaptive mode on temporarily, if allowed)
                 List<String> ids = new ArrayList<>();
                 ids.add(s.id);
                 startRun(ids);
@@ -219,6 +242,21 @@ public class MainActivity extends Activity {
             sceneButtons.put(s.id, b);
             updateSceneButton(s.id);
         }
+
+        writeSettingsBtn = button("Allow switching adaptive brightness on for the brightness test", BTN);
+        writeSettingsBtn.setTextSize(TypedValue.COMPLEX_UNIT_SP, 18);
+        writeSettingsBtn.setOnClickListener(v -> {
+            try {
+                startActivity(new Intent(Settings.ACTION_MANAGE_WRITE_SETTINGS,
+                        Uri.parse("package:" + getPackageName())));
+            } catch (Exception e) {
+                status.setText("Open Settings > Apps > Special app access > Modify system settings > TsvBench");
+            }
+        });
+        LinearLayout.LayoutParams wlp = new LinearLayout.LayoutParams(-1, ViewGroup.LayoutParams.WRAP_CONTENT);
+        wlp.topMargin = dp(6);
+        l.addView(writeSettingsBtn, wlp);
+        buttons.add(writeSettingsBtn);
 
         TextView rh = text(24, FG);
         rh.setText("Results");
@@ -237,7 +275,10 @@ public class MainActivity extends Activity {
                 + "missed = vsyncs without a new frame. interval = time between produced frames "
                 + "(16.7 ms ideal at 60 Hz).\n"
                 + "cpu = UI thread + RenderThread work, gpu = GPU time, latency = intended vsync "
-                + "to GPU done (pipelining included; NOT a jank measure).");
+                + "to GPU done (pipelining included; NOT a jank measure).\n"
+                + "Adaptive brightness: guided test of the light sensor and automatic brightness "
+                + "(not part of Run all). It may switch adaptive brightness on for the test and "
+                + "always switches it back.");
         l.addView(legend);
         return sv;
     }
@@ -257,8 +298,14 @@ public class MainActivity extends Activity {
         SpannableStringBuilder sb = new SpannableStringBuilder(s.title);
         JSONObject r = lastByScene.get(id);
         if (r != null) {
-            String line = r.has("error") && Double.isNaN(num(r, "fps")) ? "error"
-                    : Stats.f1(num(r, "fps")) + " fps · jank " + Stats.f1(jank(r)) + "%";
+            JSONObject e = r.optJSONObject("extra");
+            String line;
+            if (e != null && e.has("verdict")) {
+                line = e.optString("verdict") + " · " + BrightnessAnalysis.fmtLux((float) num(e, "lux.median")) + " lux";
+            } else {
+                line = r.has("error") && Double.isNaN(num(r, "fps")) ? "error"
+                        : Stats.f1(num(r, "fps")) + " fps · jank " + Stats.f1(jank(r)) + "%";
+            }
             int start = sb.length();
             sb.append('\n').append(line);
             sb.setSpan(new AbsoluteSizeSpan(18, true), start, sb.length(), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
@@ -269,6 +316,8 @@ public class MainActivity extends Activity {
 
     /** One card per scene: 4 key numbers large, secondary numbers below. */
     private View resultCard(JSONObject r) {
+        JSONObject ex = r.optJSONObject("extra");
+        if (ex != null && ex.has("verdict")) return brightnessCard(r, ex);
         LinearLayout c = new LinearLayout(this);
         c.setOrientation(LinearLayout.VERTICAL);
         GradientDrawable bg = new GradientDrawable();
@@ -325,6 +374,94 @@ public class MainActivity extends Activity {
         st.setTypeface(Typeface.MONOSPACE);
         st.setText(sec);
         c.addView(st);
+        if (r.has("error")) {
+            TextView err = text(18, BAD);
+            err.setText("error: " + r.optString("error"));
+            c.addView(err);
+        }
+        return c;
+    }
+
+    /** Brightness scene: verdict, plain-language summary, findings, steps. */
+    private View brightnessCard(JSONObject r, JSONObject e) {
+        LinearLayout c = new LinearLayout(this);
+        c.setOrientation(LinearLayout.VERTICAL);
+        GradientDrawable bg = new GradientDrawable();
+        bg.setCornerRadius(dp(12));
+        bg.setColor(CARD);
+        c.setBackground(bg);
+        c.setPadding(dp(14), dp(12), dp(14), dp(12));
+        TextView h = text(22, FG);
+        h.setTypeface(Typeface.DEFAULT_BOLD);
+        h.setText("Adaptive brightness (" + e.optString("mode") + ")");
+        c.addView(h);
+
+        String verdict = e.optString("verdict");
+        int vc = "PASS".equals(verdict) ? GOOD : "WARN".equals(verdict) ? WARN : BAD;
+        TextView v = text(40, vc);
+        v.setTypeface(Typeface.DEFAULT_BOLD);
+        v.setText(verdict + "  ");
+        c.addView(v);
+        TextView scope = text(18, DIM);
+        scope.setText("tested: " + e.optString("verdict_scope").replace("+", " + "));
+        c.addView(scope);
+
+        LinearLayout keys = new LinearLayout(this);
+        keys.setOrientation(LinearLayout.HORIZONTAL);
+        keys.setPadding(0, dp(6), 0, dp(6));
+        keys.addView(keyCell(BrightnessAnalysis.fmtLux((float) num(e, "lux.median")), "lux median", FG), keyLp());
+        keys.addView(keyCell(fmtInt(num(e, "lux.events_total")), "readings", FG), keyLp());
+        keys.addView(keyCell(fmtInt(num(e, "brightness.changes")), "bright. changes", FG), keyLp());
+        double rev = num(e, "brightness.reversals_lux_stable");
+        keys.addView(keyCell(fmtInt(rev), "flicker rev.", grade(rev, 1, 3)), keyLp());
+        c.addView(keys);
+
+        TextView sum = text(20, FG);
+        sum.setText(e.optString("summary"));
+        c.addView(sum);
+
+        JSONArray fs = e.optJSONArray("findings");
+        if (fs != null) {
+            for (int i = 0; i < fs.length(); i++) {
+                JSONObject f = fs.optJSONObject(i);
+                if (f == null) continue;
+                String lv = f.optString("level");
+                TextView ft = text(18, "FAIL".equals(lv) ? BAD : "WARN".equals(lv) ? WARN : DIM);
+                ft.setPadding(0, dp(4), 0, 0);
+                ft.setText(lv + ": " + f.optString("text"));
+                c.addView(ft);
+            }
+        }
+        JSONArray st = e.optJSONArray("steps");
+        if (st != null && st.length() > 0) {
+            StringBuilder sb = new StringBuilder();
+            for (int i = 0; i < st.length(); i++) {
+                JSONObject s = st.optJSONObject(i);
+                if (s == null) continue;
+                if (sb.length() > 0) sb.append('\n');
+                sb.append(String.format(Locale.US, "%-4s %-9s lux %s->%s  bright %s->%s  resp %s",
+                        s.optString("result"), s.optString("id"),
+                        BrightnessAnalysis.fmtLux((float) num(s, "lux_before")),
+                        BrightnessAnalysis.fmtLux((float) num(s, "lux_reached")),
+                        BrightnessAnalysis.pct((float) num(s, "brightness_before")),
+                        BrightnessAnalysis.pct((float) num(s, "brightness_reached")),
+                        BrightnessAnalysis.sec(num(s, "response_ms"))));
+            }
+            TextView stv = text(16, FG);
+            stv.setTypeface(Typeface.MONOSPACE);
+            stv.setPadding(0, dp(8), 0, 0);
+            stv.setText(sb);
+            c.addView(stv);
+        }
+        JSONObject sen = e.optJSONObject("sensor");
+        TextView sv = text(16, DIM);
+        sv.setPadding(0, dp(8), 0, 0);
+        JSONObject bri = e.optJSONObject("brightness");
+        sv.setText((sen != null && sen.has("name") ? sen.optString("name") + " / " + sen.optString("vendor")
+                + ", " + sen.optString("reporting_mode") + ", max " + sen.optString("max_range") + " lux"
+                : "no light sensor")
+                + "\nbrightness source: " + (bri != null ? bri.optString("source") : "-"));
+        c.addView(sv);
         if (r.has("error")) {
             TextView err = text(18, BAD);
             err.setText("error: " + r.optString("error"));
@@ -426,6 +563,8 @@ public class MainActivity extends Activity {
         i.putExtra(Bench.EXTRA_DURATION_MS, durationMs);
         i.putExtra(Bench.EXTRA_ORIENTATION, orientation);
         i.putExtra(Bench.EXTRA_OVERLAY, overlay);
+        i.putExtra(Bench.EXTRA_GUIDED, guided);
+        i.putExtra(Bench.EXTRA_FORCE_AUTO, forceAuto);
         i.addFlags(Intent.FLAG_ACTIVITY_NO_ANIMATION);
         startActivityForResult(i, REQ);
     }
@@ -542,6 +681,22 @@ public class MainActivity extends Activity {
         for (String[] k : keys) {
             double v = num(r, k[1]);
             if (!Double.isNaN(v)) sb.append(' ').append(k[0]).append('=').append(Stats.f2(v));
+        }
+        JSONObject ex = r.optJSONObject("extra");
+        if (ex != null && ex.has("verdict")) {
+            sb.append(" verdict=").append(ex.optString("verdict")).append(" mode=").append(ex.optString("mode"))
+                    .append(" sensor_state=").append(ex.optString("sensor_state"));
+            String[][] bk = {
+                {"lux_events", "lux.events_total"}, {"lux_rate", "lux.rate_hz"}, {"lux_min", "lux.min"},
+                {"lux_median", "lux.median"}, {"lux_max", "lux.max"}, {"lux_noise_pct", "lux.noise_pct"},
+                {"br_start", "brightness.start"}, {"br_end", "brightness.end"},
+                {"br_changes", "brightness.changes"}, {"br_reversals", "brightness.reversals"},
+                {"br_reversals_stable", "brightness.reversals_lux_stable"},
+            };
+            for (String[] k : bk) {
+                double v = num(ex, k[1]);
+                if (!Double.isNaN(v)) sb.append(' ').append(k[0]).append('=').append(Stats.f2(v));
+            }
         }
         if (r.has("error")) sb.append(" error=\"").append(r.optString("error").replace('"', '\'')).append('"');
         return sb.toString();

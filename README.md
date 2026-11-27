@@ -10,6 +10,10 @@ Every run shows the same content with the same motion: motion is a function of t
 since the scene's first frame, and all random content comes from fixed seeds. That makes it
 useful for comparing two builds, kernels or settings on the same device.
 
+It also has a separate **adaptive brightness check** (`brightness`) that tests the ambient
+light sensor and automatic brightness, with a guided mode where you cover the sensor and
+shine a flashlight at it. See [Adaptive brightness check](#adaptive-brightness-check).
+
 It was written for the ThinkSmart View LineageOS port at
 [salaman/tsv-lineage](https://github.com/salaman/tsv-lineage). The app itself uses only public
 SDK APIs (min SDK 34), so it should run on other Android 14+ devices too, but it has only
@@ -29,6 +33,7 @@ content on every vsync, so a vsync without a new frame is a real hitch, not an i
 | `anim` | 5x8 grid of 40 elevated cards with staggered infinite ValueAnimators (scale, alpha, elevation), cross-fading every 3 s with a detail screen that has a sliding highlight and a progress bar | Typical app motion: property animations, elevation shadows, alpha layers, cross-fade |
 | `web` | WebView with a bundled `dashboard.html` (CSS keyframe animations, transforms, a scrolling log, a clock, a sticky blurred header), scrolling itself from requestAnimationFrame at 600 px/s | Chromium/WebView rendering as in a kiosk or Home Assistant dashboard; rAF cadence |
 | `video` | 1280x720@30 H.264 clip (3 s) generated in memory before the warm-up, decoded in a loop with the default `video/avc` decoder into a letterboxed SurfaceView, released with presentation timestamps | Decoder throughput, buffer queue to SurfaceFlinger, video-layer scaling (HWC or GPU) |
+| `brightness` | Not a smoothness scene and not part of "Run all": light sensor and adaptive brightness check, see below | Light sensor HAL/driver, the framework's auto-brightness loop |
 
 ## Install
 
@@ -47,7 +52,7 @@ signed with a different key installed, uninstall it first (`adb uninstall org.ts
 
 ### From the launcher
 
-Open TsvBench and tap **Run all**, or tap a single scene. Each scene button shows that
+Open TsvBench and tap **Run all** (the six smoothness scenes), or tap a single scene. Each scene button shows that
 scene's last fps and jank%, also from earlier runs. Below the buttons there is one result
 card per scene: fps, jank%, missed vsyncs and frame interval p99 in large type, with the
 secondary numbers underneath. The UI uses dp/sp, so it also works at other densities
@@ -66,11 +71,13 @@ Optional extras:
 |-------|---------|---------|
 | `--es label NAME` | label stored in the results and the file name | `autorun` |
 | `--es runid ID` | run id stored in the results and log lines | current time in ms |
-| `--es scenes list,layers,canvas,anim,web,video` | which scenes to run, in this order | all |
+| `--es scenes list,layers,canvas,anim,web,video` | which scenes to run, in this order (add `brightness` to include the brightness check) | all six smoothness scenes |
 | `--ei duration 15` | measured seconds per scene | 15 |
 | `--ei warmup 2` | warm-up seconds per scene (not counted) | 2 |
 | `--es orientation portrait\|landscape\|any` | requested orientation | `portrait` |
 | `--ez overlay true` | live fps / missed-vsync overlay, updated once per second | off |
+| `--ez guided true` | brightness: guided test (a person follows the steps on screen, about 1 min, `duration` is ignored) | passive |
+| `--ez force_auto true` | brightness: switch adaptive brightness on for the test if it is off (needs WRITE_SETTINGS, see below), and back afterwards | observe only |
 
 The overlay adds a view that redraws every second, so it's off by default. Results record
 `"overlay": true` when it was on.
@@ -96,6 +103,8 @@ JSON and prints a summary table. It needs `adb`, `bash` and `python3` on the hos
 tools/run-tsvbench.sh build-a                         # all scenes -> ./results/build-a.json
 tools/run-tsvbench.sh quick --scenes list,web --duration 10 --no-install
 tools/run-tsvbench.sh build-b --overlay
+tools/run-tsvbench.sh als --scenes brightness --no-install            # passive brightness check
+tools/run-tsvbench.sh als-g --scenes brightness --guided --force-auto # someone follows the steps
 tools/run-tsvbench.sh summary results/build-a.json
 tools/run-tsvbench.sh compare results/build-a.json results/build-b.json   # per scene: A, B, B-A, %
 ```
@@ -111,6 +120,111 @@ results. Lines replayed by logcat or stamped by a clock that went backwards are 
 
 To compare two builds, run them with the same settings and from a similar thermal state.
 Run each one at least twice and treat differences under about 5% as noise.
+
+## Adaptive brightness check
+
+Scene id `brightness`. It checks whether the ambient light sensor works and whether the
+screen brightness follows the light. Start it from its button in the app (guided) or with
+autorun (passive by default).
+
+**Guided** (the app button, or `--ez guided true`): the screen shows a big live lux
+reading, the current brightness and adaptive mode, a lux/brightness chart of the last 60 s,
+and one instruction at a time with a countdown:
+
+1. *Normal light* (6 s): don't touch or cover the device.
+2. *Cover the sensor* (about 15 s): cover the top edge of the screen (camera/sensor area)
+   with your hand.
+3. *Uncover* (about 10 s).
+4. *Flashlight on* (about 10 s): shine a phone flashlight at the sensor area from ~10 cm.
+5. *Flashlight off* (about 15 s).
+
+The steps are this long on purpose: Android waits before it changes the brightness
+(darkening debounce ~8 s, brightening ~4 s; read from the framework config). Do each step
+right when it starts. **Next step** skips ahead, **Finish now** ends the test early and keeps
+the results, Back cancels (results so far are still saved). Each step records the lux
+before and reached, when the light changed, the response time (first brightness move of 2%
+in the right direction), the settle time and the brightness reached. The result card shows
+PASS / WARN / FAIL with a plain-language explanation.
+
+**Passive** (autorun default): no user steps. It watches lux and brightness for
+`duration` seconds and checks the sensor (data at all, stuck values, noise, gaps,
+timestamps) and the brightness (oscillation, changes without a light change, no response
+to a large light change).
+
+**Settings are not changed permanently.** Without `force_auto` (autorun default) nothing is
+written. The guided test from the app sets `force_auto`: if adaptive brightness is off and
+TsvBench may modify system settings, it switches adaptive brightness on for the test and
+then restores the original mode and brightness (also on the next app start if the test was
+killed). TsvBench isn't a system app, so WRITE_SETTINGS has to be granted first:
+
+```sh
+adb shell appops set org.tsv.bench WRITE_SETTINGS allow
+```
+
+or use the **Allow switching adaptive brightness on** button in the app (Settings >
+Modify system settings). Without it, a test with adaptive brightness off only checks the
+sensor (`verdict_scope: "sensor"`).
+
+**Brightness source.** Apps can't normally read the panel brightness. TsvBench tries, in
+this order: `Display.getBrightnessInfo()` (hidden API, normally blocked), the
+`/sys/class/backlight` files (normally denied by SELinux), the `screen_brightness_float`
+setting, and the `SCREEN_BRIGHTNESS` setting. Since Android 12 the framework writes the
+auto-brightness value into the setting, so it follows adaptive brightness, but only as the
+target value: the fade isn't visible and the response time includes the framework's
+debounce. `brightness.source` records which one was used.
+
+### Verdict rules
+
+The verdict is the worst finding. FAIL:
+
+- no light sensor, it can't be started, or it sends no readings at all (a liveness `flush`
+  is also recorded)
+- impossible values (negative, above max range); a continuous sensor that stops reporting
+- guided: the lux value never changes, or reads 0 even with a flashlight; none of the light
+  changes is seen
+- guided, adaptive on: the brightness doesn't react to a light change it should follow
+  (the "auto on but brightness never changes" case), or goes the wrong way
+- oscillation: 3+ brightness direction reversals within 20 s, or 3+ while the light is
+  steady. If the lux reading bounces along, the report says the sensor probably sees the
+  screen's own light (feedback loop)
+
+WARN:
+
+- adaptive brightness off in a guided test (only the sensor tested); settings couldn't be
+  restored
+- a step's response slower than the debounce + 3 s; a step inconclusive because the light
+  changed too late in the step; some light changes not seen
+- brightness changed without a light change ("brightness changes but lux constant")
+- passive: the light changed a lot for longer than the debounce but the brightness never
+  changed; the value never changed over 20+ readings, or always 0 lux
+- noisy lux (>25% median step between readings in steady light), pauses over 3 s or a rate
+  under half the expected one for a continuous sensor, timestamps that go backwards or are
+  more than 1 s off
+
+INFO findings (never change the verdict): adaptive off in a passive run, a single
+unchanged reading from an on-change sensor in steady light (normal: on-change sensors only
+report changes; "constant" vs "dead" is decided by whether any reading arrived at all),
+the brightness source, a temporary mode switch.
+
+### Brightness JSON fields
+
+The scene's result has no frame stats; everything is under `extra`:
+
+| field | meaning |
+|-------|---------|
+| `verdict`, `verdict_scope`, `summary`, `findings[]` | PASS/WARN/FAIL, `sensor` or `sensor+brightness`, plain-language summary, `{level, code, text}` |
+| `mode`, `measured_ms`, `partial` | `guided` or `passive`; length; stopped early |
+| `sensor` | name, vendor, version, max_range, resolution, power_ma, min/max_delay_us, reporting_mode, wake_up, fifo_max_events |
+| `sensor_state` | `ok`, `missing`, `register_failed`, `no_data`, `stopped`, `constant`, `zero` |
+| `lux` | events (in the window) and events_total (since registration), rate_hz, min/max/median/mean/stddev (of the held value), distinct_values, changes, constant, stuck_at_zero, noise_pct, reversals, interval_ms, max_gap_ms, event_latency_ms (arrival minus event timestamp), timestamps_backwards, flush {requested, completed} |
+| `system` | adaptive mode at start / during / end, can_write_settings, auto_enabled_by_test, restored, brightness setting start/end, window override, brightness_sources |
+| `brightness` | source, start/end/min/max (0..1), changes, reversals, reversals_lux_stable, max_reversals_20s, changes_without_light_change |
+| `config` | the framework's lux levels, backlight values and debounce times (informational) |
+| `steps[]` | guided: id, expect, lux_before/reached, light_change_seen, light_change_ms, brightness_before/reached, response_ms, settle_ms, reaction (`ok`, `slow`, `none`, `wrong_direction`, `not_needed`, `inconclusive`, `light_not_seen`), result, note |
+| `timeline` | t_s / lux / brightness / setting / auto every 500 ms, raw `lux_events` `[t_s, lux]`, step boundaries |
+
+The `RESULT` log line carries `verdict`, `sensor_state` and the main lux/brightness
+numbers; `run-tsvbench.sh summary` prints a brightness block instead of a table row.
 
 ## How the metrics are defined
 
@@ -205,6 +319,11 @@ APK, so uninstall one before installing the other.
   `dumpsys thermalservice` if results drift.
 - The release APK is signed with the AOSP test key. Uninstall it before installing a
   build signed with another key, and the other way round.
+- Brightness check: without a readable panel brightness the brightness comes from the
+  system setting (the target value), so ramps are invisible and very short flicker is not
+  seen. Another app or the brightness slider moving the brightness during the test shows up
+  as "changed without a light change". The sensor's position differs between devices; the
+  guided text describes the ThinkSmart View (top edge, next to the camera).
 
 ## License
 

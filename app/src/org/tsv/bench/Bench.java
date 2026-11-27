@@ -18,16 +18,25 @@ final class Bench {
     static final String EXTRA_DURATION_MS = "duration_ms";
     static final String EXTRA_ORIENTATION = "orientation";
     static final String EXTRA_OVERLAY = "overlay";
+    static final String EXTRA_GUIDED = "guided";
+    static final String EXTRA_FORCE_AUTO = "force_auto";
 
     static final class Scene {
         final String id;
         final String title;
         final Class<? extends Activity> cls;
+        /** Part of "Run all" and of autorun without --es scenes (the smoothness scenes). */
+        final boolean inAll;
 
         Scene(String id, String title, Class<? extends Activity> cls) {
+            this(id, title, cls, true);
+        }
+
+        Scene(String id, String title, Class<? extends Activity> cls, boolean inAll) {
             this.id = id;
             this.title = title;
             this.cls = cls;
+            this.inAll = inAll;
         }
     }
 
@@ -38,6 +47,8 @@ final class Bench {
         new Scene("anim", "Animated UI cards", AnimSceneActivity.class),
         new Scene("web", "WebView dashboard", WebSceneActivity.class),
         new Scene("video", "Video decode (H.264)", VideoSceneActivity.class),
+        // Not a smoothness scene: checks the light sensor and adaptive brightness.
+        new Scene("brightness", "Adaptive brightness", BrightnessSceneActivity.class, false),
     };
 
     static Scene find(String id) {

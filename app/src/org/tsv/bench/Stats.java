@@ -21,6 +21,8 @@ final class Stats {
 
         int size() { return n; }
 
+        float get(int i) { return a[i]; }
+
         float[] sorted() {
             float[] c = Arrays.copyOf(a, n);
             Arrays.sort(c);

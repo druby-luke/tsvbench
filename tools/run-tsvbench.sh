@@ -2,8 +2,11 @@
 # TsvBench runner.
 #   run-tsvbench.sh <label> [--scenes list,web] [--duration 15] [--warmup 2]
 #                   [--orientation portrait|landscape|any] [--overlay] [--no-install]
+#                   [--guided] [--force-auto]
 #       install the APK, run all (or the given) scenes unattended, pull the JSON to
-#       $OUTDIR/<label>.json and print a summary table.
+#       $OUTDIR/<label>.json and print a summary table. The brightness scene runs only when
+#       named (--scenes brightness); --guided = a person follows the steps on screen,
+#       --force-auto = switch adaptive brightness on for the test (needs WRITE_SETTINGS).
 #   run-tsvbench.sh summary <file.json>
 #   run-tsvbench.sh compare <a.json> <b.json>
 # Env: ADB (default adb), ANDROID_SERIAL (device select),
@@ -64,18 +67,22 @@ print(f"{b.get('display')}  {f(d.get('refresh_hz'))} Hz  warmup={d.get('warmup_m
 cols = [('scene', None, 0), ('fps', 'fps', 1), ('jank%', 'jank', 1), ('miss', 'miss', 0),
         ('iv p90', 'ivp90', 1), ('iv p99', 'ivp99', 1), ('cpu p50', 'cpup50', 1), ('cpu p90', 'cpup90', 1),
         ('gpu p50', 'gpup50', 1), ('gpu p90', 'gpup90', 1), ('lat p50*', 'latp50', 1)]
+def is_bright(s):
+    return isinstance((s.get('extra') or {}).get('verdict'), str)
 rows = []
 for s in d.get('scenes', []):
+    if is_bright(s): continue
     rows.append([s.get('scene')] + [f(m(s, k), n) for _, k, n in cols[1:]])
-hdr = [c[0] for c in cols]
-w = [max(len(str(r[i])) for r in rows + [hdr]) for i in range(len(hdr))]
-print('  '.join(h.rjust(w[i]) if i else h.ljust(w[i]) for i, h in enumerate(hdr)))
-for r in rows:
-    print('  '.join(str(c).rjust(w[i]) if i else str(c).ljust(w[i]) for i, c in enumerate(r)))
-print("  jank% = frames seen as a hitch (gap >= 1.5 periods or past the frame deadline); miss = missed vsyncs;")
-print("  iv = interval between produced frames (ms); * lat = latency (vsync -> GPU done), NOT a jank measure.")
-if ver(d) < 2:
-    print("  (v1 file: jank%, interval and cpu are not available; '-' shown)")
+if rows:
+    hdr = [c[0] for c in cols]
+    w = [max(len(str(r[i])) for r in rows + [hdr]) for i in range(len(hdr))]
+    print('  '.join(h.rjust(w[i]) if i else h.ljust(w[i]) for i, h in enumerate(hdr)))
+    for r in rows:
+        print('  '.join(str(c).rjust(w[i]) if i else str(c).ljust(w[i]) for i, c in enumerate(r)))
+    print("  jank% = frames seen as a hitch (gap >= 1.5 periods or past the frame deadline); miss = missed vsyncs;")
+    print("  iv = interval between produced frames (ms); * lat = latency (vsync -> GPU done), NOT a jank measure.")
+    if ver(d) < 2:
+        print("  (v1 file: jank%, interval and cpu are not available; '-' shown)")
 for s in d.get('scenes', []):
     e = s.get('extra') or {}
     if 'raf' in e:
@@ -88,6 +95,25 @@ for s in d.get('scenes', []):
               f" src={e.get('source', '-')} enc={e.get('encoder')} dec={e.get('decoder')}")
     if 'surface_a_fps' in e:
         print(f"  layers: SurfaceView A {f(e.get('surface_a_fps'))} fps")
+    if is_bright(s):
+        sn, sy = e.get('sensor') or {}, e.get('system') or {}
+        pct = lambda v: '-' if v is None else f"{round(100 * v)}%"
+        print(f"  brightness: {e['verdict']} ({e.get('mode')}, tested {e.get('verdict_scope')}, adaptive {'on' if sy.get('auto_mode_during') == 'auto' else 'off'}"
+              f"{', enabled by test' if sy.get('auto_enabled_by_test') else ''})"
+              f"  sensor {sn.get('name', 'NONE')} {sn.get('reporting_mode', '')} [{e.get('sensor_state')}]")
+        print(f"    lux med {f(g(e, 'lux.median'))} [{f(g(e, 'lux.min'))}-{f(g(e, 'lux.max'))}]"
+              f" readings {g(e, 'lux.events_total')} ({f(g(e, 'lux.rate_hz'), 2)}/s) noise {f(g(e, 'lux.noise_pct'))}%"
+              f" max gap {f(g(e, 'lux.max_gap_ms'), 0)} ms | brightness {pct(g(e, 'brightness.start'))}->{pct(g(e, 'brightness.end'))}"
+              f" changes {g(e, 'brightness.changes')} reversals {g(e, 'brightness.reversals')}"
+              f" (steady light {g(e, 'brightness.reversals_lux_stable')}) src {g(e, 'brightness.source')}")
+        for st in e.get('steps', []):
+            print(f"    {st.get('result', '-'):<4} {st.get('id', ''):<9} lux {f(st.get('lux_before'))}->{f(st.get('lux_reached'))}"
+                  f"  bright {pct(st.get('brightness_before'))}->{pct(st.get('brightness_reached'))}"
+                  f"  resp {f(None if st.get('response_ms') is None else st['response_ms'] / 1000)} s  {st.get('note', '')}")
+        for fd in e.get('findings', []):
+            if fd.get('level') in ('FAIL', 'WARN'):
+                print(f"    {fd['level']}: {fd.get('text')}")
+        print(f"    {e.get('summary', '')}")
     if s.get('error'):
         print(f"  {s.get('scene')}: ERROR {s['error']}")
         for a in e.get('attempts', []):
@@ -113,7 +139,10 @@ metrics = [('fps', 'fps', False), ('jank %', 'jank', True), ('gap jank %', 'gapj
     ('rAF >33 %', 'extra.raf.over33_pct', True),
     ('SV A fps', 'extra.surface_a_fps', False),
     ('video fps', 'extra.render_fps', False), ('video late-drop', 'extra.dropped_late', True),
-    ('video comp-drop', 'extra.dropped_compositor', True), ('video long gaps', 'extra.render_long_intervals', True)]
+    ('video comp-drop', 'extra.dropped_compositor', True), ('video long gaps', 'extra.render_long_intervals', True),
+    ('lux median', 'extra.lux.median', None), ('lux readings', 'extra.lux.events_total', None),
+    ('lux noise %', 'extra.lux.noise_pct', True), ('lux max gap ms', 'extra.lux.max_gap_ms', True),
+    ('bright changes', 'extra.brightness.changes', None), ('bright revers.', 'extra.brightness.reversals_lux_stable', True)]
 for side, d in (('A', a), ('B', b)):
     print(f"{side} = {d.get('label')}  ({d.get('build', {}).get('display')}, format v{d.get('version', 1)})")
 print("* latency = intended vsync -> GPU done, includes pipelining; NOT a jank measure. '-' = not in that file.")
@@ -130,24 +159,25 @@ for sc in order:
         if va is not None and vb is not None:
             dd = vb - va
             pct = f'{100*dd/va:+.0f}%' if va else ''
-            mark = '' if abs(dd) < 1e-9 else ('  better' if (dd < 0) == lower else '  worse')
+            mark = '' if abs(dd) < 1e-9 or lower is None else ('  better' if (dd < 0) == lower else '  worse')
             print(f"  {name:<17}{f(va):>9}{f(vb):>9}{dd:>+9.1f}{pct:>8}{mark}")
         else:
             print(f"  {name:<17}{f(va):>9}{f(vb):>9}")
     for side, s in (('A', x), ('B', y)):
+        if (s.get('extra') or {}).get('verdict'): print(f"  {side} brightness verdict: {s['extra']['verdict']}")
         if s.get('error'): print(f"  {side} error: {s['error']}")
 EOF
 }
 
 case "${1:-}" in
-  ""|-h|--help) sed -n '2,13p' "$0"; exit 0;;
+  ""|-h|--help) sed -n '2,16p' "$0"; exit 0;;
   summary) summary "$2"; exit 0;;
   compare) compare "$2" "$3"; exit 0;;
 esac
 
 LABEL="$1"; shift
 [[ "$LABEL" =~ ^[A-Za-z0-9._-]+$ ]] || { echo "label must be [A-Za-z0-9._-]+" >&2; exit 2; }
-AMARGS=(); INSTALL=1; SCENES=""; DUR=15; WARM=2
+AMARGS=(); INSTALL=1; SCENES=""; DUR=15; WARM=2; GUIDED=0
 while [ $# -gt 0 ]; do
   case "$1" in
     --scenes) SCENES="$2"; AMARGS+=(--es scenes "$2"); shift 2;;
@@ -155,13 +185,16 @@ while [ $# -gt 0 ]; do
     --warmup) WARM="$2"; AMARGS+=(--ei warmup "$2"); shift 2;;
     --orientation) AMARGS+=(--es orientation "$2"); shift 2;;
     --overlay) AMARGS+=(--ez overlay true); shift;;
+    --guided) GUIDED=1; AMARGS+=(--ez guided true); shift;;
+    --force-auto) AMARGS+=(--ez force_auto true); shift;;
     --no-install) INSTALL=0; shift;;
     *) echo "unknown option $1" >&2; exit 2;;
   esac
 done
 NSC=6; [ -n "$SCENES" ] && NSC=$(awk -F, '{print NF}' <<<"$SCENES")
 # Video adds up to ~25 s of clip generation/decoder start.
-TIMEOUT="${TIMEOUT:-$(( NSC * (DUR + WARM + 15) + 90 ))}"
+# The guided brightness test takes about 1 min regardless of --duration.
+TIMEOUT="${TIMEOUT:-$(( NSC * (DUR + WARM + 15) + 90 + GUIDED * 120 ))}"
 RUNID="$(date +%Y%m%d%H%M%S)-$$-$RANDOM"
 
 mkdir -p "$OUTDIR"

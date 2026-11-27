@@ -73,6 +73,15 @@ abstract class SceneActivity extends Activity implements Choreographer.FrameCall
     /** Extra watchdog time for scenes with a long preparation step. */
     protected long extraTimeoutMs() { return 0; }
 
+    /**
+     * True if the scene ends the measurement itself with {@link #endMeasureNow()} instead of
+     * after durationMs. The watchdog then allows warm-up + extraTimeoutMs() + 30 s.
+     */
+    protected boolean selfTimed() { return false; }
+
+    /** False for scenes that don't measure smoothness: frame stats are left out of the result. */
+    protected boolean frameMetrics() { return true; }
+
     /** Extras to keep when the scene fails or times out (e.g. which step got stuck). */
     protected JSONObject failureExtras() { return new JSONObject(); }
 
@@ -104,7 +113,8 @@ abstract class SceneActivity extends Activity implements Choreographer.FrameCall
         collector.attach(getWindow());
         ticking = true;
         Choreographer.getInstance().postFrameCallback(this);
-        main.postDelayed(watchdog, warmupMs + durationMs + 30000L + extraTimeoutMs());
+        // createContent() may adjust warmupMs/durationMs (e.g. the brightness scene).
+        main.postDelayed(watchdog, warmupMs + (selfTimed() ? 0L : durationMs) + 30000L + extraTimeoutMs());
         if (readyOnCreate()) main.post(this::sceneReady);
         getOnBackInvokedDispatcher().registerOnBackInvokedCallback(
                 OnBackInvokedDispatcher.PRIORITY_DEFAULT, () -> fail("cancelled"));
@@ -182,15 +192,25 @@ abstract class SceneActivity extends Activity implements Choreographer.FrameCall
         deliver(failureExtras());
     }
 
+    private final Runnable endRunnable = this::endMeasure;
+    private boolean ended;
+
     private void beginMeasure() {
         if (delivered) return;
         collector.start();
         onMeasureStart();
-        main.postDelayed(this::endMeasure, durationMs);
+        if (!selfTimed()) main.postDelayed(endRunnable, durationMs);
+    }
+
+    /** Ends the measurement now (self-timed scenes, or a user "finish" button). */
+    protected final void endMeasureNow() {
+        main.removeCallbacks(endRunnable);
+        if (collector.isMeasuring()) endMeasure();
     }
 
     private void endMeasure() {
-        if (delivered) return;
+        if (delivered || ended) return;
+        ended = true;
         collector.stop();
         onMeasureStop();
         final boolean[] once = {false};
@@ -217,7 +237,7 @@ abstract class SceneActivity extends Activity implements Choreographer.FrameCall
         main.removeCallbacks(watchdog);
         JSONObject r;
         try {
-            r = collector.result();
+            r = frameMetrics() ? collector.result() : new JSONObject();
             r.put("version", FrameCollector.VERSION);
             r.put("scene", sceneId);
             Bench.Scene s = Bench.find(sceneId);
