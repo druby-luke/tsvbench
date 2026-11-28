@@ -216,7 +216,7 @@ The scene's result has no frame stats; everything is under `extra`:
 | `mode`, `measured_ms`, `partial` | `guided` or `passive`; length; stopped early |
 | `sensor` | name, vendor, version, max_range, resolution, power_ma, min/max_delay_us, reporting_mode, wake_up, fifo_max_events |
 | `sensor_state` | `ok`, `missing`, `register_failed`, `no_data`, `stopped`, `constant`, `zero` |
-| `lux` | events (in the window) and events_total (since registration), rate_hz, min/max/median/mean/stddev (of the held value), distinct_values, changes, constant, stuck_at_zero, noise_pct, reversals, interval_ms, max_gap_ms, event_latency_ms (arrival minus event timestamp), timestamps_backwards, flush {requested, completed} |
+| `lux` | events (in the window) and events_total (since registration), rate_hz, min/max/median/mean/stddev (of the held value), distinct_values, changes, constant, stuck_at_zero, noise_pct, reversals, interval_ms, max_gap_ms, event_latency_ms (arrival minus event timestamp, fresh readings only), fresh_events, initial_event_age_ms (age of the cached value Android replays on registration; not a fault), timestamps_backwards, flush {requested, completed} |
 | `system` | adaptive mode at start / during / end, can_write_settings, auto_enabled_by_test, restored, brightness setting start/end, window override, brightness_sources |
 | `brightness` | source, start/end/min/max (0..1), changes, reversals, reversals_lux_stable, max_reversals_20s, changes_without_light_change |
 | `config` | the framework's lux levels, backlight values and debounce times (informational) |

@@ -417,7 +417,18 @@ final class BrightnessAnalysis {
             Stats.put(ivj, "max", ivs.length == 0 ? Double.NaN : ivs[ivs.length - 1]);
             lux.put("interval_ms", ivj);
             lux.put("max_gap_ms", maxGap);
-            float[] lat = d.evLatency.sorted();
+            // The first event right after registerListener() is usually the framework's cached
+            // last value (on-change sensors replay it), carrying the timestamp of when that value was
+            // measured, possibly hours ago. Judge latency only on fresh readings.
+            Stats.FloatList fresh = new Stats.FloatList();
+            for (int k = 0; k < d.evLatency.size(); k++) {
+                boolean initial = k == 0 && d.registerMs >= 0 && d.evT.get(0) - d.registerMs < 1000;
+                if (!initial) fresh.add(d.evLatency.get(k));
+            }
+            if (d.evLatency.size() > 0 && d.registerMs >= 0 && d.evT.get(0) - d.registerMs < 1000)
+                Stats.put(lux, "initial_event_age_ms", d.evLatency.get(0));
+            lux.put("fresh_events", fresh.size());
+            float[] lat = fresh.sorted();
             JSONObject latj = new JSONObject();
             Stats.put(latj, "p50", Stats.pct(lat, 50));
             Stats.put(latj, "p90", Stats.pct(lat, 90));
@@ -478,7 +489,7 @@ final class BrightnessAnalysis {
                 }
                 if (backwards > 0) f.warn("timestamps", "Sensor timestamps went backwards " + backwards + " times (HAL bug).");
                 float latP50 = Stats.pct(lat, 50);
-                if (!Float.isNaN(latP50) && (latP50 > 1000f || latP50 < -100f)) {
+                if (lat.length >= 3 && !Float.isNaN(latP50) && (latP50 > 1000f || latP50 < -100f)) {
                     f.warn("timestamps", String.format(Locale.US, "Sensor timestamps are off by %.0f ms from the arrival time (HAL clock bug).", latP50));
                 }
             }
