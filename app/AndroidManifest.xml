@@ -13,6 +13,7 @@
         android:icon="@android:drawable/sym_def_app_icon"
         android:theme="@android:style/Theme.DeviceDefault.NoActionBar"
         android:hardwareAccelerated="true"
+        android:largeHeap="true"
         android:allowBackup="false">
 
         <activity
@@ -39,6 +40,8 @@
         <activity android:name=".VideoSceneActivity" android:exported="false"
             android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboardHidden|uiMode" />
         <activity android:name=".BrightnessSceneActivity" android:exported="false"
+            android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboardHidden|uiMode" />
+        <activity android:name=".MemorySceneActivity" android:exported="false"
             android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboardHidden|uiMode" />
     </application>
 </manifest>

@@ -50,6 +50,7 @@ import java.util.Map;
  *      [--ei duration 15] [--ei warmup 2] [--es scenes list,layers,...]
  *      [--es orientation portrait] [--ez overlay true]
  *      [--ez guided true] [--ez force_auto true]          (brightness scene, see README)
+ *      [--ei mem_target_mb 350] [--ei webviews 3] [--ei hold_s 30] ...  (memory scene)
  * When a run finishes: JSON in getExternalFilesDir(), logcat
  *   "TsvBench: DONE label=<label> run=<runid> file=<path>".
  */
@@ -76,6 +77,7 @@ public class MainActivity extends Activity {
     private boolean guided = true, forceAuto = true;   // brightness scene: UI defaults
     private Button writeSettingsBtn;
     private int warmupMs = 2000, durationMs = 15000;
+    private Bundle memArgs = new Bundle();   // memory scene extras (autorun only)
     private long runStartMs;
     private TextView info, status;
     private LinearLayout results;
@@ -126,6 +128,7 @@ public class MainActivity extends Activity {
         // Brightness scene: passive and observe-only unless asked otherwise.
         guided = i.getBooleanExtra("guided", false);
         forceAuto = i.getBooleanExtra("force_auto", false);
+        memArgs = MemorySceneActivity.argsFrom(i, runId);
         String o = i.getStringExtra("orientation");
         if (o != null) orientation = o;
         SceneActivity.applyOrientation(this, orientation);
@@ -138,7 +141,7 @@ public class MainActivity extends Activity {
         }
         Log.i(Bench.TAG, "AUTORUN label=" + label + " run=" + runId + " scenes=" + String.join(",", ids)
                 + " duration_ms=" + durationMs + " warmup_ms=" + warmupMs + " overlay=" + overlay
-                + " guided=" + guided + " force_auto=" + forceAuto);
+                + " guided=" + guided + " force_auto=" + forceAuto + memArgsLog());
         info.setText(buildInfo());
         // Let the launch animation and first layout settle before the first scene.
         main.postDelayed(() -> startRun(ids), 1500);
@@ -206,6 +209,7 @@ public class MainActivity extends Activity {
             runId = String.valueOf(System.currentTimeMillis());
             guided = true;
             forceAuto = true;
+            memArgs = MemorySceneActivity.argsFrom(null, runId);
             List<String> ids = new ArrayList<>();
             for (Bench.Scene s : Bench.SCENES) if (s.inAll) ids.add(s.id);
             startRun(ids);
@@ -231,6 +235,7 @@ public class MainActivity extends Activity {
                 runId = String.valueOf(System.currentTimeMillis());
                 guided = true;      // the brightness test from the UI is the guided one
                 forceAuto = true;   // (adaptive mode on temporarily, if allowed)
+                memArgs = MemorySceneActivity.argsFrom(null, runId);   // memory: defaults
                 List<String> ids = new ArrayList<>();
                 ids.add(s.id);
                 startRun(ids);
@@ -278,9 +283,20 @@ public class MainActivity extends Activity {
                 + "to GPU done (pipelining included; NOT a jank measure).\n"
                 + "Adaptive brightness: guided test of the light sensor and automatic brightness "
                 + "(not part of Run all). It may switch adaptive brightness on for the test and "
-                + "always switches it back.");
+                + "always switches it back.\n"
+                + "Memory pressure: WebViews + bitmaps up to a target (default 350 MB) while an "
+                + "animation runs; phases baseline, ramp, hold, release (not part of Run all). "
+                + "The button shows the hold phase's fps and jank. Everything is freed at the end.");
         l.addView(legend);
         return sv;
+    }
+
+    private String memArgsLog() {
+        StringBuilder sb = new StringBuilder();
+        for (String k : MemorySceneActivity.INT_KEYS) {
+            if (memArgs.containsKey(k)) sb.append(' ').append(k).append('=').append(memArgs.getInt(k));
+        }
+        return sb.toString();
     }
 
     private String buildInfo() {
@@ -302,6 +318,8 @@ public class MainActivity extends Activity {
             String line;
             if (e != null && e.has("verdict")) {
                 line = e.optString("verdict") + " · " + BrightnessAnalysis.fmtLux((float) num(e, "lux.median")) + " lux";
+            } else if (e != null && "memory".equals(e.optString("kind"))) {
+                line = fmtInt(num(e, "allocated.total_mb")) + " MB · jank " + Stats.f1(jank(r)) + "%";
             } else {
                 line = r.has("error") && Double.isNaN(num(r, "fps")) ? "error"
                         : Stats.f1(num(r, "fps")) + " fps · jank " + Stats.f1(jank(r)) + "%";
@@ -318,6 +336,7 @@ public class MainActivity extends Activity {
     private View resultCard(JSONObject r) {
         JSONObject ex = r.optJSONObject("extra");
         if (ex != null && ex.has("verdict")) return brightnessCard(r, ex);
+        if (ex != null && "memory".equals(ex.optString("kind"))) return memoryCard(r, ex);
         LinearLayout c = new LinearLayout(this);
         c.setOrientation(LinearLayout.VERTICAL);
         GradientDrawable bg = new GradientDrawable();
@@ -470,6 +489,72 @@ public class MainActivity extends Activity {
         return c;
     }
 
+    /** Memory scene: allocation and memory numbers, hold-phase smoothness, per-phase table. */
+    private View memoryCard(JSONObject r, JSONObject e) {
+        LinearLayout c = new LinearLayout(this);
+        c.setOrientation(LinearLayout.VERTICAL);
+        GradientDrawable bg = new GradientDrawable();
+        bg.setCornerRadius(dp(12));
+        bg.setColor(CARD);
+        c.setBackground(bg);
+        c.setPadding(dp(14), dp(12), dp(14), dp(12));
+        TextView h = text(22, FG);
+        h.setTypeface(Typeface.DEFAULT_BOLD);
+        h.setText("Memory pressure" + (e.optBoolean("partial") ? " (partial)" : ""));
+        c.addView(h);
+
+        LinearLayout keys = new LinearLayout(this);
+        keys.setOrientation(LinearLayout.HORIZONTAL);
+        keys.setPadding(0, dp(6), 0, dp(6));
+        double jank = jank(r), missed = num(r, "frame_gaps_missed_vsyncs");
+        keys.addView(keyCell(fmtInt(num(e, "allocated.total_mb")), "alloc MB", FG), keyLp());
+        keys.addView(keyCell(fmtInt(num(e, "mem_info.avail_min_mb")), "min avail MB",
+                e.optJSONObject("mem_info") != null && e.optJSONObject("mem_info").optBoolean("low_memory_seen")
+                        ? BAD : FG), keyLp());
+        keys.addView(keyCell(Stats.f1(jank), "hold jank %", grade(jank, 1, 5)), keyLp());
+        keys.addView(keyCell(fmtInt(missed), "hold missed", grade(missed, 5, 30)), keyLp());
+        c.addView(keys);
+
+        StringBuilder sb = new StringBuilder();
+        sb.append(String.format(Locale.US, "%-8s %6s %6s %6s %7s %6s", "phase", "s", "fps", "jank%", "avail", "pss"));
+        JSONArray ph = e.optJSONArray("phases");
+        if (ph != null) {
+            for (int i = 0; i < ph.length(); i++) {
+                JSONObject p = ph.optJSONObject(i);
+                if (p == null) continue;
+                sb.append('\n').append(String.format(Locale.US, "%-8s %6s %6s %6s %7s %6s", p.optString("name"),
+                        Stats.f1(num(p, "duration_ms") / 1000.0), Stats.f1(num(p, "frames.fps")),
+                        Stats.f1(num(p, "frames.jank_pct")), fmtInt(num(p, "avail_min_mb")),
+                        fmtInt(num(p, "pss_kb") / 1024.0)));
+            }
+        }
+        TextView tv = text(16, FG);
+        tv.setTypeface(Typeface.MONOSPACE);
+        tv.setText(sb);
+        c.addView(tv);
+        TextView leg = text(16, DIM);
+        leg.setText("avail = lowest ActivityManager availMem in the phase (MB), pss = own process at phase end (MB)");
+        c.addView(leg);
+
+        TextView sum = text(18, FG);
+        sum.setPadding(0, dp(6), 0, 0);
+        sum.setText(e.optString("summary"));
+        c.addView(sum);
+        JSONObject a = e.optJSONObject("allocated");
+        JSONObject rd = e.optJSONObject("renderer");
+        TextView st = text(18, rd != null && rd.optBoolean("gone") ? BAD : DIM);
+        st.setText("ramp stopped by: " + (a != null ? a.optString("stop_reason", "-") : "-")
+                + "   trim events: " + (e.optJSONArray("trim_events") != null ? e.optJSONArray("trim_events").length() : 0)
+                + "   renderer: " + (rd != null && rd.optBoolean("gone") ? "GONE" : "ok"));
+        c.addView(st);
+        if (r.has("error")) {
+            TextView err = text(18, BAD);
+            err.setText("error: " + r.optString("error"));
+            c.addView(err);
+        }
+        return c;
+    }
+
     private LinearLayout.LayoutParams keyLp() {
         return new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
     }
@@ -565,6 +650,7 @@ public class MainActivity extends Activity {
         i.putExtra(Bench.EXTRA_OVERLAY, overlay);
         i.putExtra(Bench.EXTRA_GUIDED, guided);
         i.putExtra(Bench.EXTRA_FORCE_AUTO, forceAuto);
+        i.putExtras(memArgs);
         i.addFlags(Intent.FLAG_ACTIVITY_NO_ANIMATION);
         startActivityForResult(i, REQ);
     }
@@ -697,6 +783,24 @@ public class MainActivity extends Activity {
                 double v = num(ex, k[1]);
                 if (!Double.isNaN(v)) sb.append(' ').append(k[0]).append('=').append(Stats.f2(v));
             }
+        }
+        if (ex != null && "memory".equals(ex.optString("kind"))) {
+            String[][] mk = {
+                {"mem_alloc_mb", "allocated.total_mb"}, {"mem_bitmap_mb", "allocated.bitmap_mb"},
+                {"mem_java_mb", "allocated.java_mb"}, {"mem_web_mb", "allocated.web_canvas_mb"},
+                {"mem_webviews", "webviews_loaded"}, {"mem_avail_min_mb", "mem_info.avail_min_mb"},
+                {"mem_avail_base_mb", "mem_info.avail_baseline_mb"},
+                {"mem_avail_end_mb", "mem_info.avail_release_end_mb"},
+            };
+            for (String[] k : mk) {
+                double v = num(ex, k[1]);
+                if (!Double.isNaN(v)) sb.append(' ').append(k[0]).append('=').append(Stats.f2(v));
+            }
+            JSONObject a = ex.optJSONObject("allocated"), rd = ex.optJSONObject("renderer");
+            JSONArray tr = ex.optJSONArray("trim_events");
+            sb.append(" mem_stop=").append(a != null ? a.optString("stop_reason", "-") : "-")
+                    .append(" mem_trims=").append(tr != null ? tr.length() : 0)
+                    .append(" mem_renderer_gone=").append(rd != null && rd.optBoolean("gone"));
         }
         if (r.has("error")) sb.append(" error=\"").append(r.optString("error").replace('"', '\'')).append('"');
         return sb.toString();

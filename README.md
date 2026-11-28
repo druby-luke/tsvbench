@@ -14,6 +14,11 @@ It also has a separate **adaptive brightness check** (`brightness`) that tests t
 light sensor and automatic brightness, with a guided mode where you cover the sensor and
 shine a flashlight at it. See [Adaptive brightness check](#adaptive-brightness-check).
 
+A third kind of scene, **memory pressure** (`memory`), builds up a repeatable memory load
+(WebViews with a heavy local page, Java heap, bitmaps) while an animation keeps running, and
+measures smoothness before, during and after. It is meant for A/B tests of kernel memory
+settings (transparent huge pages, MGLRU, zram). See [Memory pressure scene](#memory-pressure-scene).
+
 It was written for the ThinkSmart View LineageOS port at
 [salaman/tsv-lineage](https://github.com/salaman/tsv-lineage). The app itself uses only public
 SDK APIs (min SDK 34), so it should run on other Android 14+ devices too, but it has only
@@ -34,6 +39,7 @@ content on every vsync, so a vsync without a new frame is a real hitch, not an i
 | `web` | WebView with a bundled `dashboard.html` (CSS keyframe animations, transforms, a scrolling log, a clock, a sticky blurred header), scrolling itself from requestAnimationFrame at 600 px/s | Chromium/WebView rendering as in a kiosk or Home Assistant dashboard; rAF cadence |
 | `video` | 1280x720@30 H.264 clip (3 s) generated in memory before the warm-up, decoded in a loop with the default `video/avc` decoder into a letterboxed SurfaceView, released with presentation timestamps | Decoder throughput, buffer queue to SurfaceFlinger, video-layer scaling (HWC or GPU) |
 | `brightness` | Not a smoothness scene and not part of "Run all": light sensor and adaptive brightness check, see below | Light sensor HAL/driver, the framework's auto-brightness loop |
+| `memory` | Not part of "Run all": baseline, then WebViews + Java heap + bitmaps up to a target, hold, release; an animated canvas runs throughout, see below | Kernel reclaim (kswapd, zram, THP, compaction), lmkd, smoothness under memory pressure |
 
 ## Install
 
@@ -78,6 +84,7 @@ Optional extras:
 | `--ez overlay true` | live fps / missed-vsync overlay, updated once per second | off |
 | `--ez guided true` | brightness: guided test (a person follows the steps on screen, about 1 min, `duration` is ignored) | passive |
 | `--ez force_auto true` | brightness: switch adaptive brightness on for the test if it is off (needs WRITE_SETTINGS, see below), and back afterwards | observe only |
+| `--ei mem_target_mb 350` etc. | memory scene workload, see [Memory pressure scene](#memory-pressure-scene) | see there |
 
 The overlay adds a view that redraws every second, so it's off by default. Results record
 `"overlay": true` when it was on.
@@ -105,6 +112,8 @@ tools/run-tsvbench.sh quick --scenes list,web --duration 10 --no-install
 tools/run-tsvbench.sh build-b --overlay
 tools/run-tsvbench.sh als --scenes brightness --no-install            # passive brightness check
 tools/run-tsvbench.sh als-g --scenes brightness --guided --force-auto # someone follows the steps
+tools/run-tsvbench.sh thp-always --scenes memory --no-install         # memory pressure, defaults
+tools/run-tsvbench.sh thp-madvise --scenes memory --mem-target 400 --webviews 3 --hold 60 --no-install
 tools/run-tsvbench.sh summary results/build-a.json
 tools/run-tsvbench.sh compare results/build-a.json results/build-b.json   # per scene: A, B, B-A, %
 ```
@@ -226,6 +235,129 @@ The scene's result has no frame stats; everything is under `extra`:
 The `RESULT` log line carries `verdict`, `sensor_state` and the main lux/brightness
 numbers; `run-tsvbench.sh summary` prints a brightness block instead of a table row.
 
+## Memory pressure scene
+
+Scene id `memory`, not part of "Run all". It creates a controllable, repeatable memory load
+and keeps measuring smoothness, so two kernel memory configurations (for example
+transparent huge pages `always` vs `madvise`, or MGLRU on/off) can be compared. The app
+records its own view (ActivityManager, its own PSS, frame stats); the system side
+(`/proc/meminfo`, `/proc/vmstat`, PSI, kswapd CPU, lmkd kills) is best collected from the
+host over adb, using the phase markers below to cut the run into phases. No special
+permission is needed.
+
+Screen: phase and countdown in large type, allocated MB, ActivityManager `availMem`, trim
+events and renderer state, an animated canvas (48 shapes and a sweep, redrawn every vsync),
+and the WebViews in a row at the bottom.
+
+**Phases** (each starts with a logcat marker):
+
+1. **baseline** (`baseline_s`, 10 s): animation only, nothing allocated.
+2. **ramp**: the WebViews load `assets/memload.html` one after the other. Each page fills
+   `web_mb` / 4 CPU-backed 1024x1024 canvases with seeded noise and builds a long DOM
+   (`web_rows` rows), then reports back. All WebViews share the app's single WebView
+   renderer process, so this memory is in that process, not in the app. Then Java heap
+   chunks (4 MB `byte[]`, up to `mem_java_mb`), then one `Bitmap` of `mem_step_mb` every
+   `mem_step_ms` (bitmap pixels live in native memory) until `mem_target_mb`. The first
+   WebView also loads Chromium itself, which shows up as a hitch in the ramp.
+3. **hold** (`hold_s`, 30 s): everything stays allocated and attached. With `mem_touch` on,
+   one bitmap is read back every 500 ms (one pixel per 4 KB page), so the allocation stays
+   a working set and swapped-out pages come back. **The scene's top-level frame stats are
+   this phase.**
+4. **release**: bitmaps recycled, Java chunks dropped (plus one GC), the WebView renderer
+   terminated and the WebViews destroyed; then `release_s` (10 s) of idle animation so
+   the host can measure the recovery.
+5. **end**: final marker, the result is delivered.
+
+All allocated memory is written: every page holds seeded noise (each value used for two
+neighbouring pixels, 6 bits per channel), so pages are never zero or same-filled and
+compress roughly like ordinary app memory in zram. The same settings give the same content.
+
+**The ramp stops early** (recorded as `allocated.stop_reason`) when any of these happen:
+ActivityManager reports `lowMemory`, `availMem` minus the next step would fall under
+`max(mem_min_avail_mb, threshold)` (`min_avail`), `onTrimMemory` RUNNING_LOW or higher
+(Android 14+ normally no longer sends these to a foreground app; recorded anyway), an
+`OutOfMemoryError` (`oom`), the WebView renderer died (`renderer_gone`), the Java heap
+limit (only stops the Java part: `java_heap_limit`), or the ramp took longer than
+`ramp_max_s` (`ramp_timeout`). Otherwise it is `target`. The app declares `largeHeap`; Java
+chunks stay 48 MB below the heap limit. lmkd may still kill other apps (that is the point)
+or, under extreme settings, the WebView renderer; a renderer death is recorded
+(`renderer.gone`) and the scene carries on without it.
+
+**Nothing is left behind**: at the end, on Back, on a watchdog timeout and when the
+activity is destroyed, all bitmaps and Java chunks are freed, the WebViews destroyed and the
+renderer process terminated.
+
+### Memory options
+
+Autorun extras (integers, `--ei`); the script options are in brackets:
+
+| extra | meaning | default |
+|-------|---------|---------|
+| `mem_target_mb` (`--mem-target`) | bitmap memory to allocate | 350 |
+| `mem_step_mb` (`--mem-step`) | bitmap size per step (1-64) | 16 |
+| `mem_step_ms` (`--mem-step-ms`) | time between steps | 1000 |
+| `mem_java_mb` (`--mem-java`) | Java heap to allocate (4 MB `byte[]` chunks), before the bitmaps | 32 |
+| `mem_min_avail_mb` (`--mem-min-avail`) | stop the ramp when `availMem` would fall below this (or below ActivityManager's threshold if higher) | 200 |
+| `mem_touch` (`--no-mem-touch` = 0) | 1 = read one bitmap back every 500 ms during hold | 1 |
+| `webviews` (`--webviews`) | number of WebViews (0-6) | 3 |
+| `web_mb` (`--web-mb`) | canvas memory per page (4 MB per canvas) | 40 |
+| `web_rows` | DOM rows per page | 2000 |
+| `baseline_s` (`--baseline`) | baseline phase | 10 |
+| `hold_s` (`--hold`) | hold phase (the measured window; `duration` is ignored) | 30 |
+| `release_s` (`--release`) | recovery wait after the release | 10 |
+| `ramp_max_s` | hard limit for the ramp | 120 |
+
+The normal `warmup` (2 s) is used as a settle time before the baseline. With the defaults
+the scene takes about 1.5-2 minutes and allocates about 350 MB of bitmaps + 32 MB Java heap
++ 120 MB of page canvases (plus the renderer's own memory).
+
+```sh
+adb shell am start -n org.tsv.bench/.MainActivity --ez autorun true --es label thp-always \
+    --es scenes memory --ei mem_target_mb 350 --ei webviews 3 --ei hold_s 30
+```
+
+### Logcat markers
+
+All under the tag `TsvBench`, one line each:
+
+```
+TSVBENCH_MEM config t=<ms> run=<id> mem_target_mb=350 ... ramp_max_s=120
+TSVBENCH_MEM phase=<baseline|ramp|hold|release> t=<ms> boot_ms=<ms> run=<id>
+TSVBENCH_MEM event=<name> t=<ms> boot_ms=<ms> run=<id> [key=value ...]
+TSVBENCH_MEM phase=end t=<ms> boot_ms=<ms> run=<id> summary="..."
+```
+
+`t` is milliseconds since the scene started, `boot_ms` is `SystemClock.elapsedRealtime()`
+(CLOCK_BOOTTIME, the clock behind `/proc/uptime` on recent kernels), `run` is the run id
+of the autorun. Events: `webview_load`, `webview_ready` (load_ms, canvas_mb, dom_nodes),
+`webview_error`, `java_alloc`, `java_done`, `step` (n, bitmap_mb, total_mb), `stop`
+(reason), `ramp_end` (reason and MB per kind), `trim` (level, name),
+`low_memory_callback`, `renderer_gone` (did_crash, priority), `released`, `freed` (mb).
+Example host-side split: `adb logcat -v epoch -s TsvBench | grep TSVBENCH_MEM`.
+
+### Memory JSON fields
+
+The scene's result has the usual frame stats (for the **hold** phase) and under `extra`:
+
+| field | meaning |
+|-------|---------|
+| `kind`, `summary`, `partial` | `"memory"`, one-line summary, true if the scene ended early (Back, watchdog) |
+| `config` | all options above as used, plus `settle_ms` |
+| `system` | `large_heap`, `memory_class_mb`, `large_memory_class_mb`, `java_max_heap_mb`, `low_ram_device`, `total_mem_mb`, `threshold_mb`, `avail_at_start_mb`, `webview_package` |
+| `phases[]` | per phase: `name`, `start_ms`, `end_ms`, `duration_ms`, `pss_kb` / `native_heap_kb` / `java_used_kb` of the app process at the end of the phase (`Debug.getPss()`), `avail_first_mb` / `avail_last_mb` / `avail_min_mb`, and `frames` (fps, jank_pct, gap_jank_pct, over_deadline_pct, missed_vsyncs, frame_interval_ms, cpu_p50/p90_ms, main_missed_vsyncs) |
+| `allocated` | `bitmap_mb`, `bitmap_steps`, `java_mb`, `java_chunks`, `web_canvas_mb` (as reported by the pages), `total_mb`, `target_mb`, `reached_target`, `stop_reason`, `freed_mb`, `touches` |
+| `webviews[]`, `webviews_loaded` | per WebView: `ok`, `load_ms`, `canvases`, `canvas_mb`, `dom_nodes`, `build_ms`, `error` |
+| `renderer` | `gone` (any `onRenderProcessGone` before the release), `events[]` (`t_ms`, `phase`, `did_crash`, `priority_at_exit`), `at_release` (`terminated`, `terminate_refused`, `no_handle`, `not_needed`, ...) |
+| `trim_events[]`, `low_memory_callbacks` | every `onTrimMemory` with `t_ms`, `phase`, `level`, `name`; `onLowMemory` count |
+| `mem_info` | ActivityManager.MemoryInfo: `threshold_mb`, `total_mb`, `low_memory_seen`, `avail_min_mb` (+ `avail_min_t_ms`), `avail_baseline_mb`, `avail_hold_end_mb`, `avail_release_end_mb`, and `samples[]` every 500 ms: `t_ms`, `phase`, `avail_mb`, `low`, `alloc_mb` |
+| `events[]` | the logcat events above with `t_ms`, `phase`, `detail` |
+
+The `RESULT` line adds `mem_alloc_mb`, `mem_bitmap_mb`, `mem_java_mb`, `mem_web_mb`,
+`mem_webviews`, `mem_avail_min_mb`, `mem_avail_base_mb`, `mem_avail_end_mb`, `mem_stop`,
+`mem_trims` and `mem_renderer_gone`. `run-tsvbench.sh summary` prints the hold row in the
+table plus a memory block with one line per phase; `compare` adds the memory numbers and
+per-phase jank.
+
 ## How the metrics are defined
 
 All times are in ms. "Frames" are frames the scene's window produced (HWUI FrameMetrics,
@@ -315,6 +447,11 @@ APK, so uninstall one before installing the other.
 - The video clip is generated on the device with the AVC encoder. If both generation paths
   fail, the scene ends with an `error` naming each path's codec and last step; the other
   scenes still run, and every scene has a watchdog.
+- Memory scene: `availMem` is the framework's estimate, not `MemAvailable`; use the host
+  side for kernel numbers. The renderer's memory isn't in the app's PSS. Results depend
+  on what else is running (cached apps get killed first), so start both sides of an A/B
+  from the same state (for example right after boot, after the same idle time). If lmkd
+  kills TsvBench itself, the run produces no result and the script times out.
 - Thermal throttling isn't controlled. A full run takes about 2-3 minutes; check
   `dumpsys thermalservice` if results drift.
 - The release APK is signed with the AOSP test key. Uninstall it before installing a

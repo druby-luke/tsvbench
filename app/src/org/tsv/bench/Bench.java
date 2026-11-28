@@ -49,6 +49,8 @@ final class Bench {
         new Scene("video", "Video decode (H.264)", VideoSceneActivity.class),
         // Not a smoothness scene: checks the light sensor and adaptive brightness.
         new Scene("brightness", "Adaptive brightness", BrightnessSceneActivity.class, false),
+        // Memory-pressure workload for kernel memory A/B tests (smoothness under pressure).
+        new Scene("memory", "Memory pressure", MemorySceneActivity.class, false),
     };
 
     static Scene find(String id) {

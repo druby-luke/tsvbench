@@ -79,6 +79,9 @@ abstract class SceneActivity extends Activity implements Choreographer.FrameCall
      */
     protected boolean selfTimed() { return false; }
 
+    /** How long collectExtras() may take before the result is delivered without extras. */
+    protected long extrasTimeoutMs() { return 5000; }
+
     /** False for scenes that don't measure smoothness: frame stats are left out of the result. */
     protected boolean frameMetrics() { return true; }
 
@@ -222,7 +225,7 @@ abstract class SceneActivity extends Activity implements Choreographer.FrameCall
                 deliver(e);
             }
         };
-        main.postDelayed(timeout, 5000);
+        main.postDelayed(timeout, extrasTimeoutMs());
         collectExtras(extras -> main.post(() -> {
             if (once[0]) return;
             once[0] = true;

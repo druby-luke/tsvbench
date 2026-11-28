@@ -1,0 +1,111 @@
+<!DOCTYPE html>
+<!-- TsvBench "memory" scene: a heavy local page. tsvBuild(mb, seed, rows) fills
+     ceil(mb / 4) CPU-backed 1024x1024 canvases with seeded noise (each pixel value is used
+     twice, so the pages compress roughly like ordinary app memory and are never
+     zero/same-filled) and builds a long DOM, then reports back through TsvMemJs.ready().
+     No network, no animation except a clock that changes once per second. -->
+<html>
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<style>
+  html, body { margin: 0; background: #12161b; color: #e0e6ea; font: 15px sans-serif; }
+  #hdr { position: sticky; top: 0; background: #1c232b; padding: 6px 8px; font-size: 18px; }
+  #clock { float: right; font-family: monospace; }
+  #grid { display: flex; flex-wrap: wrap; gap: 4px; padding: 4px; }
+  #grid canvas { width: 23%; height: auto; display: block; }
+  .row { display: flex; padding: 3px 8px; border-bottom: 1px solid #2a2f36; }
+  .row span { flex: 1; overflow: hidden; white-space: nowrap; }
+  .row b { width: 4em; text-align: right; }
+</style>
+</head>
+<body>
+<div id="hdr"><span id="title">loading</span><span id="clock">--:--:--</span></div>
+<div id="grid"></div>
+<div id="rows"></div>
+<script>
+(function () {
+  var started = false;
+  function pad(n) { return (n < 10 ? '0' : '') + n; }
+  setInterval(function () {
+    var d = new Date();
+    document.getElementById('clock').textContent =
+        pad(d.getHours()) + ':' + pad(d.getMinutes()) + ':' + pad(d.getSeconds());
+  }, 1000);
+
+  window.tsvBuild = function (mb, seed, rows) {
+    if (started) return;
+    started = true;
+    var t0 = Date.now();
+    var n = Math.max(0, Math.ceil(mb / 4));
+    var W = 1024, H = 1024;
+    var grid = document.getElementById('grid');
+    var state = (seed * 2654435761 + 12345) >>> 0;
+    var canvasBytes = 0, i = 0;
+    document.getElementById('title').textContent = 'page ' + seed + ': ' + n + ' canvases';
+
+    function nextCanvas() {
+      if (i >= n) { buildRows(); return; }
+      var c = document.createElement('canvas');
+      c.width = W; c.height = H;
+      var ctx = c.getContext('2d', { willReadFrequently: true });
+      var img = ctx.createImageData(W, H);
+      var px = new Uint32Array(img.data.buffer);
+      var base = (0x203040 * (i + 1) + seed * 0x101010) & 0x7f7f7f;
+      for (var k = 0; k < px.length; k += 2) {
+        state = (Math.imul(state, 1664525) + 1013904223) >>> 0;
+        var v = 0xff000000 | (base + ((state >>> 10) & 0x3f3f3f));
+        px[k] = v; px[k + 1] = v;
+      }
+      ctx.putImageData(img, 0, 0);
+      img = null; px = null;
+      ctx.fillStyle = '#ffffff';
+      ctx.font = 'bold 96px sans-serif';
+      ctx.fillText('#' + seed + '.' + i, 40, 140);
+      grid.appendChild(c);
+      canvasBytes += W * H * 4;
+      i++;
+      setTimeout(nextCanvas, 0);
+    }
+
+    function buildRows() {
+      var box = document.getElementById('rows');
+      var made = 0;
+      function chunk() {
+        var frag = document.createDocumentFragment();
+        for (var k = 0; k < 250 && made < rows; k++, made++) {
+          var r = document.createElement('div');
+          r.className = 'row';
+          var s = document.createElement('span');
+          s.textContent = 'sensor.tsv_' + seed + '_' + made + ' · room ' + (made % 17) +
+              ' · updated ' + ((made * 7) % 60) + ' min ago';
+          var b = document.createElement('b');
+          b.textContent = (((made * 37 + seed) % 400) / 10).toFixed(1);
+          r.appendChild(s); r.appendChild(b);
+          frag.appendChild(r);
+        }
+        box.appendChild(frag);
+        if (made < rows) { setTimeout(chunk, 0); return; }
+        done();
+      }
+      chunk();
+    }
+
+    function done() {
+      var info = {
+        canvases: n,
+        canvas_bytes: canvasBytes,
+        dom_nodes: document.getElementsByTagName('*').length,
+        build_ms: Date.now() - t0
+      };
+      document.getElementById('title').textContent =
+          'page ' + seed + ': ' + n + ' canvases, ' + info.dom_nodes + ' nodes';
+      if (window.TsvMemJs) TsvMemJs.ready(JSON.stringify(info));
+    }
+
+    nextCanvas();
+  };
+})();
+</script>
+</body>
+</html>

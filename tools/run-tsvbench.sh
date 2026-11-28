@@ -3,10 +3,15 @@
 #   run-tsvbench.sh <label> [--scenes list,web] [--duration 15] [--warmup 2]
 #                   [--orientation portrait|landscape|any] [--overlay] [--no-install]
 #                   [--guided] [--force-auto]
+#                   [--mem-target MB] [--mem-step MB] [--mem-step-ms MS] [--mem-java MB]
+#                   [--mem-min-avail MB] [--no-mem-touch] [--webviews N] [--web-mb MB]
+#                   [--baseline S] [--hold S] [--release S]
 #       install the APK, run all (or the given) scenes unattended, pull the JSON to
 #       $OUTDIR/<label>.json and print a summary table. The brightness scene runs only when
 #       named (--scenes brightness); --guided = a person follows the steps on screen,
 #       --force-auto = switch adaptive brightness on for the test (needs WRITE_SETTINGS).
+#       The memory-pressure scene also runs only when named (--scenes memory); the --mem-*,
+#       --webviews, --web-mb, --baseline, --hold and --release options set its workload.
 #   run-tsvbench.sh summary <file.json>
 #   run-tsvbench.sh compare <a.json> <b.json>
 # Env: ADB (default adb), ANDROID_SERIAL (device select),
@@ -69,10 +74,12 @@ cols = [('scene', None, 0), ('fps', 'fps', 1), ('jank%', 'jank', 1), ('miss', 'm
         ('gpu p50', 'gpup50', 1), ('gpu p90', 'gpup90', 1), ('lat p50*', 'latp50', 1)]
 def is_bright(s):
     return isinstance((s.get('extra') or {}).get('verdict'), str)
+def is_mem(s):
+    return (s.get('extra') or {}).get('kind') == 'memory'
 rows = []
 for s in d.get('scenes', []):
     if is_bright(s): continue
-    rows.append([s.get('scene')] + [f(m(s, k), n) for _, k, n in cols[1:]])
+    rows.append([s.get('scene') + (' (hold)' if is_mem(s) else '')] + [f(m(s, k), n) for _, k, n in cols[1:]])
 if rows:
     hdr = [c[0] for c in cols]
     w = [max(len(str(r[i])) for r in rows + [hdr]) for i in range(len(hdr))]
@@ -95,6 +102,18 @@ for s in d.get('scenes', []):
               f" src={e.get('source', '-')} enc={e.get('encoder')} dec={e.get('decoder')}")
     if 'surface_a_fps' in e:
         print(f"  layers: SurfaceView A {f(e.get('surface_a_fps'))} fps")
+    if is_mem(s):
+        a, mi, rd = e.get('allocated') or {}, e.get('mem_info') or {}, e.get('renderer') or {}
+        cf = e.get('config') or {}
+        print(f"  memory: alloc {f(a.get('total_mb'), 0)} MB (bitmaps {f(a.get('bitmap_mb'), 0)}/{cf.get('mem_target_mb')}"
+              f", java {f(a.get('java_mb'), 0)}, web {f(a.get('web_canvas_mb'), 0)} in {e.get('webviews_loaded')}/{cf.get('webviews')} WebViews)"
+              f" stop={a.get('stop_reason')} | avail {f(mi.get('avail_baseline_mb'), 0)} -> min {f(mi.get('avail_min_mb'), 0)}"
+              f" -> {f(mi.get('avail_release_end_mb'), 0)} MB{' lowMemory' if mi.get('low_memory_seen') else ''}"
+              f" | trims {len(e.get('trim_events') or [])} renderer {'GONE' if rd.get('gone') else 'ok'}")
+        for p in e.get('phases', []):
+            print(f"    {p.get('name', ''):<8} {f((p.get('duration_ms') or 0) / 1000):>6} s  fps {f(g(p, 'frames.fps')):>5}"
+                  f"  jank {f(g(p, 'frames.jank_pct')):>5}%  miss {f(g(p, 'frames.missed_vsyncs'), 0):>4}"
+                  f"  avail min {f(p.get('avail_min_mb'), 0):>5} MB  pss {f(None if p.get('pss_kb') is None else p['pss_kb'] / 1024, 0):>4} MB")
     if is_bright(s):
         sn, sy = e.get('sensor') or {}, e.get('system') or {}
         pct = lambda v: '-' if v is None else f"{round(100 * v)}%"
@@ -142,7 +161,10 @@ metrics = [('fps', 'fps', False), ('jank %', 'jank', True), ('gap jank %', 'gapj
     ('video comp-drop', 'extra.dropped_compositor', True), ('video long gaps', 'extra.render_long_intervals', True),
     ('lux median', 'extra.lux.median', None), ('lux readings', 'extra.lux.events_total', None),
     ('lux noise %', 'extra.lux.noise_pct', True), ('lux max gap ms', 'extra.lux.max_gap_ms', True),
-    ('bright changes', 'extra.brightness.changes', None), ('bright revers.', 'extra.brightness.reversals_lux_stable', True)]
+    ('bright changes', 'extra.brightness.changes', None), ('bright revers.', 'extra.brightness.reversals_lux_stable', True),
+    ('mem alloc MB', 'extra.allocated.total_mb', None), ('mem bitmap MB', 'extra.allocated.bitmap_mb', None),
+    ('mem avail base', 'extra.mem_info.avail_baseline_mb', None), ('mem avail min', 'extra.mem_info.avail_min_mb', False),
+    ('mem avail end', 'extra.mem_info.avail_release_end_mb', False)]
 for side, d in (('A', a), ('B', b)):
     print(f"{side} = {d.get('label')}  ({d.get('build', {}).get('display')}, format v{d.get('version', 1)})")
 print("* latency = intended vsync -> GPU done, includes pipelining; NOT a jank measure. '-' = not in that file.")
@@ -164,13 +186,19 @@ for sc in order:
         else:
             print(f"  {name:<17}{f(va):>9}{f(vb):>9}")
     for side, s in (('A', x), ('B', y)):
+        ex = s.get('extra') or {}
+        if ex.get('kind') == 'memory':
+            ph = {p.get('name'): p for p in ex.get('phases', [])}
+            print(f"  {side} memory: stop={(ex.get('allocated') or {}).get('stop_reason')}"
+                  f" renderer={'GONE' if (ex.get('renderer') or {}).get('gone') else 'ok'} "
+                  + "  ".join(f"{n} jank {f(g(ph.get(n, {}), 'frames.jank_pct'))}%" for n in ('baseline', 'ramp', 'hold', 'release')))
         if (s.get('extra') or {}).get('verdict'): print(f"  {side} brightness verdict: {s['extra']['verdict']}")
         if s.get('error'): print(f"  {side} error: {s['error']}")
 EOF
 }
 
 case "${1:-}" in
-  ""|-h|--help) sed -n '2,16p' "$0"; exit 0;;
+  ""|-h|--help) sed -n '2,21p' "$0"; exit 0;;
   summary) summary "$2"; exit 0;;
   compare) compare "$2" "$3"; exit 0;;
 esac
@@ -178,6 +206,7 @@ esac
 LABEL="$1"; shift
 [[ "$LABEL" =~ ^[A-Za-z0-9._-]+$ ]] || { echo "label must be [A-Za-z0-9._-]+" >&2; exit 2; }
 AMARGS=(); INSTALL=1; SCENES=""; DUR=15; WARM=2; GUIDED=0
+MEM_BASE=10; MEM_HOLD=30; MEM_REL=10
 while [ $# -gt 0 ]; do
   case "$1" in
     --scenes) SCENES="$2"; AMARGS+=(--es scenes "$2"); shift 2;;
@@ -187,6 +216,17 @@ while [ $# -gt 0 ]; do
     --overlay) AMARGS+=(--ez overlay true); shift;;
     --guided) GUIDED=1; AMARGS+=(--ez guided true); shift;;
     --force-auto) AMARGS+=(--ez force_auto true); shift;;
+    --mem-target) AMARGS+=(--ei mem_target_mb "$2"); shift 2;;
+    --mem-step) AMARGS+=(--ei mem_step_mb "$2"); shift 2;;
+    --mem-step-ms) AMARGS+=(--ei mem_step_ms "$2"); shift 2;;
+    --mem-java) AMARGS+=(--ei mem_java_mb "$2"); shift 2;;
+    --mem-min-avail) AMARGS+=(--ei mem_min_avail_mb "$2"); shift 2;;
+    --no-mem-touch) AMARGS+=(--ei mem_touch 0); shift;;
+    --webviews) AMARGS+=(--ei webviews "$2"); shift 2;;
+    --web-mb) AMARGS+=(--ei web_mb "$2"); shift 2;;
+    --baseline) MEM_BASE="$2"; AMARGS+=(--ei baseline_s "$2"); shift 2;;
+    --hold) MEM_HOLD="$2"; AMARGS+=(--ei hold_s "$2"); shift 2;;
+    --release) MEM_REL="$2"; AMARGS+=(--ei release_s "$2"); shift 2;;
     --no-install) INSTALL=0; shift;;
     *) echo "unknown option $1" >&2; exit 2;;
   esac
@@ -194,7 +234,9 @@ done
 NSC=6; [ -n "$SCENES" ] && NSC=$(awk -F, '{print NF}' <<<"$SCENES")
 # Video adds up to ~25 s of clip generation/decoder start.
 # The guided brightness test takes about 1 min regardless of --duration.
-TIMEOUT="${TIMEOUT:-$(( NSC * (DUR + WARM + 15) + 90 + GUIDED * 120 ))}"
+# The memory scene: settle + baseline + ramp (at most 120 s) + hold + release.
+MEM=0; [[ ",$SCENES," == *",memory,"* ]] && MEM=1
+TIMEOUT="${TIMEOUT:-$(( NSC * (DUR + WARM + 15) + 90 + GUIDED * 120 + MEM * (MEM_BASE + 120 + MEM_HOLD + MEM_REL + 30) ))}"
 RUNID="$(date +%Y%m%d%H%M%S)-$$-$RANDOM"
 
 mkdir -p "$OUTDIR"
