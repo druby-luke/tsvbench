@@ -43,12 +43,12 @@ content on every vsync, so a vsync without a new frame is a real hitch, not an i
 
 ## Install
 
-Download `TsvBench-v3.0.apk` from the [Releases](../../releases) page, check it against
+Download `TsvBench-v3.1.apk` from the [Releases](../../releases) page, check it against
 `SHA256SUMS`, and install it with adb:
 
 ```sh
 sha256sum -c SHA256SUMS
-adb install -r TsvBench-v3.0.apk
+adb install -r TsvBench-v3.1.apk
 ```
 
 The release APK is signed with the **AOSP default test key**. If you have a TsvBench build
