@@ -31,6 +31,11 @@ format and field names, from Flutter's own `FrameTiming`:
 
 Flutter gives no GPU timing, so the `gpu` columns stay empty.
 
+## Install
+
+Download `TsvBenchFlutter-v3.2.apk` from the [Releases](../../../releases) page (check it against
+`SHA256SUMS`) and `adb install -r` it, or let the runner install it (`APK=... --app flutter`).
+
 ## Run
 
 ```sh

@@ -19,6 +19,12 @@ A third kind of scene, **memory pressure** (`memory`), builds up a repeatable me
 measures smoothness before, during and after. It is meant for A/B tests of kernel memory
 settings (transparent huge pages, MGLRU, zram). See [Memory pressure scene](#memory-pressure-scene).
 
+A companion app, **TsvBench Flutter** (`org.tsv.bench.flutter`), runs Flutter scenes (a list,
+an animated dashboard, blurred layers, a WebView platform view) with Flutter's renderer chosen
+per run: **Impeller** or **Skia**. Many kiosk apps are written in Flutter, and Impeller can behave
+very differently from Android's own renderer on an older GPU. The same runner drives it
+(`--app flutter`) and writes results in the same format. See [flutter/README.md](flutter/README.md).
+
 It was written for the ThinkSmart View LineageOS port at
 [salaman/tsv-lineage](https://github.com/salaman/tsv-lineage). The app itself uses only public
 SDK APIs (min SDK 34), so it should run on other Android 14+ devices too, but it has only
@@ -43,12 +49,12 @@ content on every vsync, so a vsync without a new frame is a real hitch, not an i
 
 ## Install
 
-Download `TsvBench-v3.1.apk` from the [Releases](../../releases) page, check it against
+Download `TsvBench-v3.2.apk` from the [Releases](../../releases) page, check it against
 `SHA256SUMS`, and install it with adb:
 
 ```sh
 sha256sum -c SHA256SUMS
-adb install -r TsvBench-v3.1.apk
+adb install -r TsvBench-v3.2.apk
 ```
 
 The release APK is signed with the **AOSP default test key**. If you have a TsvBench build
