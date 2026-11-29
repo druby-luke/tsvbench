@@ -8,7 +8,7 @@ D="$(cd "$(dirname "$0")" && pwd)"
 IMG="${1:-localhost/flutter-tsv:3.44.6}"
 RT="$(command -v podman || command -v docker)"
 cp "$D/../app/assets/dashboard.html" "$D/assets/dashboard.html"
-"$RT" run --rm -v "$D:/src:Z" -v flutter-tsv-gradle:/root/.gradle -v flutter-tsv-sdk:/opt/android-sdk-linux "$IMG" bash -lc 'mkdir -p /work && cd /work && 
+"$RT" run --rm -v "$D:/src:Z" -v flutter-tsv-gradle:/root/.gradle -v flutter-tsv-sdk:/opt/android-sdk-linux -v flutter-tsv-android:/root/.android "$IMG" bash -lc 'mkdir -p /work && cd /work && 
   set -e
   git config --global --add safe.directory "*"
   flutter create --org org.tsv.bench --project-name tsvbench_flutter --platforms android tsvbench_flutter >/dev/null
