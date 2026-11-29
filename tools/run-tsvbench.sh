@@ -74,7 +74,7 @@ print(f"{b.get('display')}  {f(d.get('refresh_hz'))} Hz  warmup={d.get('warmup_m
 if d.get('flutter'):
     fl = d['flutter']
     print(f"Flutter app: renderer={fl.get('renderer')}  impeller_backend={fl.get('impeller_backend')}"
-          f"  used={fl.get('impeller_backend_used', '-')}  onscreen 1x fallback={fl.get('onscreen_msaa_fallback_1x', '-')}"
+          f"  used={fl.get('impeller_backend_used', '-')}  egl max samples={fl.get('egl_max_samples', '-')}"
           f"  (cpu = build + raster per frame; render_thread = raster incl. swap; no GPU timing)")
 cols = [('scene', None, 0), ('fps', 'fps', 1), ('jank%', 'jank', 1), ('miss', 'miss', 0),
         ('iv p90', 'ivp90', 1), ('iv p99', 'ivp99', 1), ('cpu p50', 'cpup50', 1), ('cpu p90', 'cpup90', 1),
@@ -313,14 +313,17 @@ sys.exit(0 if d.get("label") == sys.argv[2] and d.get("run_id") == sys.argv[3] e
 fi
 if [ "$APP" = flutter ]; then
   # record what the engine actually did: the backend it picked (Vulkan is tried first and may fall back
-  # to OpenGL ES) and whether Impeller fell back to a single-sample (non-MSAA) onscreen surface
-  python3 -I - "$TMP" "$LOG" <<'PYEOF' || true
+  # to OpenGL ES) and the device's EGL sample cap: Impeller asks for a 4x MSAA window and only falls back
+  # to one sample (silently in release builds) when the driver offers no multisampled EGLConfig, which a
+  # ROM can force with Mesa's MESA_EGL_MAX_SAMPLES (debug./vendor.mesa.egl.max.samples)
+  EGLMAX="$("$ADB" shell 'v=$(getprop debug.mesa.egl.max.samples); [ -n "$v" ] || v=$(getprop vendor.mesa.egl.max.samples); echo $v' | tr -d '\r')"
+  python3 -I - "$TMP" "$LOG" "$EGLMAX" <<'PYEOF' || true
 import json, re, sys
 d = json.load(open(sys.argv[1])); log = open(sys.argv[2], errors='replace').read()
 fl = d.setdefault('flutter', {})
 b = re.findall(r'Using the Impeller rendering backend \(([A-Za-z]+)\)', log)
 fl['impeller_backend_used'] = b[-1] if b else ('skia' if 'Impeller opt-out' in log or fl.get('renderer') == 'skia' else None)
-fl['onscreen_msaa_fallback_1x'] = 'single sample' in log
+fl['egl_max_samples'] = sys.argv[3] if len(sys.argv) > 3 and sys.argv[3] else 'unset' 
 json.dump(d, open(sys.argv[1], 'w'), indent=1)
 PYEOF
 fi
