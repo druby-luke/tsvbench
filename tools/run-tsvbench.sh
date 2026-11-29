@@ -71,6 +71,11 @@ d = json.load(open(sys.argv[1]))
 b = d.get('build', {})
 print(f"label={d.get('label')}  run={d.get('run_id', '-')}  time={d.get('time')}  format v{d.get('version', 1)}")
 print(f"{b.get('display')}  {f(d.get('refresh_hz'))} Hz  warmup={d.get('warmup_ms')} ms  duration={d.get('duration_ms')} ms  orientation={d.get('orientation')}  overlay={d.get('overlay', False)}")
+if d.get('hwc'):
+    h = d['hwc']
+    print(f"drm_hwcomposer during the run: {h.get('frames')} frames, efficiency {f(h.get('efficiency'), 3)}, "
+          f"GPU pixel share {f(h.get('gpu_pixel_share'), 3)}, failed test commits {h.get('failed_test_commits')}, "
+          f"flattened {h.get('flattened')}")
 if d.get('flutter'):
     fl = d['flutter']
     print(f"Flutter app: renderer={fl.get('renderer')}  impeller_backend={fl.get('impeller_backend')}"
@@ -278,6 +283,9 @@ LOGTAGS=(TsvBench:I); [ "$APP" = flutter ] && LOGTAGS+=(flutter:I)
 "$ADB" logcat -v brief -T "$SINCE" -s "${LOGTAGS[@]}" > "$LOG" 2>&1 &
 LCPID=$!
 trap 'kill $LCPID 2>/dev/null || true; rm -f "$TMP"' EXIT
+# drm_hwcomposer resets its "since last dumpsys request" statistics on every dump: dump once now so
+# the dump after the run covers exactly this run (no-op on devices without drm_hwcomposer)
+"$ADB" shell dumpsys SurfaceFlinger >/dev/null 2>&1 || true
 "$ADB" shell am start -W -n "$PKG/.MainActivity" --ez autorun true --es label "$LABEL" \
   --es runid "$RUNID" "${AMARGS[@]}" >/dev/null
 
@@ -324,6 +332,27 @@ fl = d.setdefault('flutter', {})
 b = re.findall(r'Using the Impeller rendering backend \(([A-Za-z]+)\)', log)
 fl['impeller_backend_used'] = b[-1] if b else ('skia' if 'Impeller opt-out' in log or fl.get('renderer') == 'skia' else None)
 fl['egl_max_samples'] = sys.argv[3] if len(sys.argv) > 3 and sys.argv[3] else 'unset' 
+json.dump(d, open(sys.argv[1], 'w'), indent=1)
+PYEOF
+fi
+HWCDUMP="$("$ADB" shell dumpsys SurfaceFlinger 2>/dev/null | tr -d '\r' | sed -n '/-- drm_hwcomposer --/,$p' \
+  | grep -m1 -A9 'Statistics since last dumpsys request' || true)"
+if [ -n "$HWCDUMP" ]; then
+  python3 -I - "$TMP" "$HWCDUMP" <<'PYEOF' || true
+import json, re, sys
+d = json.load(open(sys.argv[1])); t = sys.argv[2]
+def num(pat, cast=int):
+    m = re.search(pat, t)
+    return cast(m.group(1)) if m else None
+h = {'frames': num(r'Total frames count: (\d+)'),
+     'failed_test_commits': num(r'Failed to test commit frames: (\d+)'),
+     'failed_commits': num(r'Failed to commit frames: (\d+)'),
+     'flattened': num(r'Flattened frames: (\d+)'),
+     'efficiency': num(r'Composition efficiency: ([0-9.]+)', float)}
+m = re.search(r'TOTAL: (\d+) / GPU: (\d+)', t)
+if m and int(m.group(1)):
+    h['gpu_pixel_share'] = round(int(m.group(2)) / int(m.group(1)), 3)
+d['hwc'] = h
 json.dump(d, open(sys.argv[1], 'w'), indent=1)
 PYEOF
 fi

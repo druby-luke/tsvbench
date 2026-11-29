@@ -136,6 +136,12 @@ results. Lines replayed by logcat or stamped by a clock that went backwards are 
 To compare two builds, run them with the same settings and from a similar thermal state.
 Run each one at least twice and treat differences under about 5% as noise.
 
+On devices whose composer is drm_hwcomposer, the runner also records its statistics for exactly the
+run (it resets them with one `dumpsys SurfaceFlinger` before starting the app) as `hwc` in the JSON:
+frames, composition efficiency, the share of pixels composed on the GPU, failed test commits and
+flattened frames. The summary prints them on one line. This shows whether a change moved work
+between the GPU and the display hardware.
+
 ## Adaptive brightness check
 
 Scene id `brightness`. It checks whether the ambient light sensor works and whether the
