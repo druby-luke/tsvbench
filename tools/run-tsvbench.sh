@@ -6,25 +6,27 @@
 #                   [--mem-target MB] [--mem-step MB] [--mem-step-ms MS] [--mem-java MB]
 #                   [--mem-min-avail MB] [--no-mem-touch] [--webviews N] [--web-mb MB]
 #                   [--baseline S] [--hold S] [--release S]
+#                   [--app flutter [--renderer impeller|skia] [--webview-mode hc|tlhc]
+#                                  [--impeller-backend opengles|vulkan] [--engine-args "--flag ..."]]
 #       install the APK, run all (or the given) scenes unattended, pull the JSON to
 #       $OUTDIR/<label>.json and print a summary table. The brightness scene runs only when
 #       named (--scenes brightness); --guided = a person follows the steps on screen,
 #       --force-auto = switch adaptive brightness on for the test (needs WRITE_SETTINGS).
 #       The memory-pressure scene also runs only when named (--scenes memory); the --mem-*,
 #       --webviews, --web-mb, --baseline, --hold and --release options set its workload.
+#       --app flutter runs the TsvBench Flutter companion app instead (scenes flist, fcards,
+#       flayers, fweb; renderer and WebView embedding per run), see flutter/README.md.
 #   run-tsvbench.sh summary <file.json>
 #   run-tsvbench.sh compare <a.json> <b.json>
 # Env: ADB (default adb), ANDROID_SERIAL (device select),
-#      APK (default: newest TsvBench*.apk in the current directory, else next to this script),
+#      APK (default: newest TsvBench*.apk, or TsvBenchFlutter*.apk with --app flutter, in the current
+#      directory, else next to this script),
 #      OUTDIR (default ./results), TIMEOUT (s, default auto).
 # Each run gets a unique run id; only the DONE line and JSON carrying this label AND run id
 # are accepted, so lines and files from earlier runs can't be picked up.
 set -euo pipefail
 HERE="$(cd "$(dirname "$0")" && pwd)"
 ADB="${ADB:-adb}"
-if [ -z "${APK:-}" ]; then
-  APK="$(ls -t ./TsvBench*.apk "$HERE"/TsvBench*.apk 2>/dev/null | head -1 || true)"
-fi
 PKG=org.tsv.bench
 OUTDIR="${OUTDIR:-./results}"
 
@@ -69,6 +71,10 @@ d = json.load(open(sys.argv[1]))
 b = d.get('build', {})
 print(f"label={d.get('label')}  run={d.get('run_id', '-')}  time={d.get('time')}  format v{d.get('version', 1)}")
 print(f"{b.get('display')}  {f(d.get('refresh_hz'))} Hz  warmup={d.get('warmup_ms')} ms  duration={d.get('duration_ms')} ms  orientation={d.get('orientation')}  overlay={d.get('overlay', False)}")
+if d.get('flutter'):
+    fl = d['flutter']
+    print(f"Flutter app: renderer={fl.get('renderer')}  impeller_backend={fl.get('impeller_backend')}"
+          f"  (cpu = build + raster per frame; render_thread = raster incl. swap; no GPU timing)")
 cols = [('scene', None, 0), ('fps', 'fps', 1), ('jank%', 'jank', 1), ('miss', 'miss', 0),
         ('iv p90', 'ivp90', 1), ('iv p99', 'ivp99', 1), ('cpu p50', 'cpup50', 1), ('cpu p90', 'cpup90', 1),
         ('gpu p50', 'gpup50', 1), ('gpu p90', 'gpup90', 1), ('lat p50*', 'latp50', 1)]
@@ -205,7 +211,7 @@ esac
 
 LABEL="$1"; shift
 [[ "$LABEL" =~ ^[A-Za-z0-9._-]+$ ]] || { echo "label must be [A-Za-z0-9._-]+" >&2; exit 2; }
-AMARGS=(); INSTALL=1; SCENES=""; DUR=15; WARM=2; GUIDED=0
+APP=""; AMARGS=(); INSTALL=1; SCENES=""; DUR=15; WARM=2; GUIDED=0
 MEM_BASE=10; MEM_HOLD=30; MEM_REL=10
 while [ $# -gt 0 ]; do
   case "$1" in
@@ -228,10 +234,22 @@ while [ $# -gt 0 ]; do
     --hold) MEM_HOLD="$2"; AMARGS+=(--ei hold_s "$2"); shift 2;;
     --release) MEM_REL="$2"; AMARGS+=(--ei release_s "$2"); shift 2;;
     --no-install) INSTALL=0; shift;;
+    --app) [ "$2" = flutter ] || { echo "unknown app $2" >&2; exit 2; }; APP=flutter; PKG=org.tsv.bench.flutter; shift 2;;
+    --renderer) AMARGS+=(--es renderer "$2"); shift 2;;
+    --webview-mode) AMARGS+=(--es webview_mode "$2"); shift 2;;
+    --impeller-backend) AMARGS+=(--es impeller_backend "$2"); shift 2;;
+    --engine-args) AMARGS+=(--es engine_args "'$2'"); shift 2;;
     *) echo "unknown option $1" >&2; exit 2;;
   esac
 done
-NSC=6; [ -n "$SCENES" ] && NSC=$(awk -F, '{print NF}' <<<"$SCENES")
+if [ -z "${APK:-}" ]; then
+  if [ "$APP" = flutter ]; then
+    APK="$(ls -t ./TsvBenchFlutter*.apk "$HERE"/TsvBenchFlutter*.apk 2>/dev/null | head -1 || true)"
+  else
+    APK="$(ls -t ./TsvBench*.apk "$HERE"/TsvBench*.apk 2>/dev/null | grep -v TsvBenchFlutter | head -1 || true)"
+  fi
+fi
+NSC=6; [ "$APP" = flutter ] && NSC=4; [ -n "$SCENES" ] && NSC=$(awk -F, '{print NF}' <<<"$SCENES")
 # Video adds up to ~25 s of clip generation/decoder start.
 # The guided brightness test takes about 1 min regardless of --duration.
 # The memory scene: settle + baseline + ramp (at most 120 s) + hold + release.
