@@ -74,6 +74,7 @@ print(f"{b.get('display')}  {f(d.get('refresh_hz'))} Hz  warmup={d.get('warmup_m
 if d.get('flutter'):
     fl = d['flutter']
     print(f"Flutter app: renderer={fl.get('renderer')}  impeller_backend={fl.get('impeller_backend')}"
+          f"  used={fl.get('impeller_backend_used', '-')}  onscreen 1x fallback={fl.get('onscreen_msaa_fallback_1x', '-')}"
           f"  (cpu = build + raster per frame; render_thread = raster incl. swap; no GPU timing)")
 cols = [('scene', None, 0), ('fps', 'fps', 1), ('jank%', 'jank', 1), ('miss', 'miss', 0),
         ('iv p90', 'ivp90', 1), ('iv p99', 'ivp99', 1), ('cpu p50', 'cpup50', 1), ('cpu p90', 'cpup90', 1),
@@ -85,7 +86,10 @@ def is_mem(s):
 rows = []
 for s in d.get('scenes', []):
     if is_bright(s): continue
-    rows.append([s.get('scene') + (' (hold)' if is_mem(s) else '')] + [f(m(s, k), n) for _, k, n in cols[1:]])
+    row = [s.get('scene') + (' (hold)' if is_mem(s) else '')] + [f(m(s, k), n) for _, k, n in cols[1:]]
+    if 'render_fps' in (s.get('extra') or {}):  # video: frames shown, not UI-thread frames
+        row[1] = f(s['extra']['render_fps']) + '*'
+    rows.append(row)
 if rows:
     hdr = [c[0] for c in cols]
     w = [max(len(str(r[i])) for r in rows + [hdr]) for i in range(len(hdr))]
@@ -94,6 +98,7 @@ if rows:
         print('  '.join(str(c).rjust(w[i]) if i else str(c).ljust(w[i]) for i, c in enumerate(r)))
     print("  jank% = frames seen as a hitch (gap >= 1.5 periods or past the frame deadline); miss = missed vsyncs;")
     print("  iv = interval between produced frames (ms); * lat = latency (vsync -> GPU done), NOT a jank measure.")
+    print("  video fps* = decoded frames shown per second (the scene's own UI frames are not counted there).")
     if ver(d) < 2:
         print("  (v1 file: jank%, interval and cpu are not available; '-' shown)")
 for s in d.get('scenes', []):
@@ -269,7 +274,8 @@ if [ "$INSTALL" = 1 ]; then
 fi
 "$ADB" shell am force-stop "$PKG"
 SINCE="$("$ADB" shell "date '+%m-%d %H:%M:%S.000'" | tr -d '\r')"
-"$ADB" logcat -v brief -T "$SINCE" -s TsvBench:I > "$LOG" 2>&1 &
+LOGTAGS=(TsvBench:I); [ "$APP" = flutter ] && LOGTAGS+=(flutter:I)
+"$ADB" logcat -v brief -T "$SINCE" -s "${LOGTAGS[@]}" > "$LOG" 2>&1 &
 LCPID=$!
 trap 'kill $LCPID 2>/dev/null || true; rm -f "$TMP"' EXIT
 "$ADB" shell am start -W -n "$PKG/.MainActivity" --ez autorun true --es label "$LABEL" \
@@ -287,8 +293,9 @@ for ((i = 0; i < TIMEOUT; i++)); do
     DEV="$(sed 's/.*DONE label=[^ ]* run=[^ ]* file=//' <<<"$LINE" | tr -d '\r')"
     break
   fi
-  { grep -F "RESULT label=$LABEL run=$RUNID " "$LOG" 2>/dev/null || true; } | tail -1 \
-    | sed 's/.* scene=\([a-z]*\).*/\r  done: \1/' | tr -d '\n'
+  LAST="$({ grep -F "RESULT label=$LABEL run=$RUNID " "$LOG" 2>/dev/null || true; } | tail -1 \
+    | sed 's/.* scene=\([a-z]*\).*/\1/')"
+  if [ -n "$LAST" ] && [ "$LAST" != "${SHOWN:-}" ]; then printf '  done: %s' "$LAST"; SHOWN=$LAST; fi
   sleep 1
 done
 echo
@@ -303,6 +310,19 @@ import json, sys
 d = json.load(open(sys.argv[1]))
 sys.exit(0 if d.get("label") == sys.argv[2] and d.get("run_id") == sys.argv[3] else 3)' "$TMP" "$LABEL" "$RUNID"; then
   echo "pulled file is missing, unreadable or from another run: $DEV (try: adb root, then rerun)" >&2; exit 1
+fi
+if [ "$APP" = flutter ]; then
+  # record what the engine actually did: the backend it picked (Vulkan is tried first and may fall back
+  # to OpenGL ES) and whether Impeller fell back to a single-sample (non-MSAA) onscreen surface
+  python3 -I - "$TMP" "$LOG" <<'PYEOF' || true
+import json, re, sys
+d = json.load(open(sys.argv[1])); log = open(sys.argv[2], errors='replace').read()
+fl = d.setdefault('flutter', {})
+b = re.findall(r'Using the Impeller rendering backend \(([A-Za-z]+)\)', log)
+fl['impeller_backend_used'] = b[-1] if b else ('skia' if 'Impeller opt-out' in log or fl.get('renderer') == 'skia' else None)
+fl['onscreen_msaa_fallback_1x'] = 'single sample' in log
+json.dump(d, open(sys.argv[1], 'w'), indent=1)
+PYEOF
 fi
 mv "$TMP" "$OUT"
 echo "saved $OUT"
