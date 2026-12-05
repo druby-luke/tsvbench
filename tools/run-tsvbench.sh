@@ -5,7 +5,7 @@
 #                   [--guided] [--force-auto]
 #                   [--mem-target MB] [--mem-step MB] [--mem-step-ms MS] [--mem-java MB]
 #                   [--mem-min-avail MB] [--no-mem-touch] [--webviews N] [--web-mb MB]
-#                   [--baseline S] [--hold S] [--release S]
+#                   [--baseline S] [--hold S] [--release S] [--gl-iters N]
 #                   [--app flutter [--renderer impeller|skia] [--webview-mode hc|tlhc]
 #                                  [--impeller-backend opengles|vulkan] [--engine-args "--flag ..."]]
 #       install the APK, run all (or the given) scenes unattended, pull the JSON to
@@ -14,6 +14,7 @@
 #       --force-auto = switch adaptive brightness on for the test (needs WRITE_SETTINGS).
 #       The memory-pressure scene also runs only when named (--scenes memory); the --mem-*,
 #       --webviews, --web-mb, --baseline, --hold and --release options set its workload.
+#       --gl-iters sets the shader loop count of the webgl scene (named only: --scenes webgl).
 #       --app flutter runs the TsvBench Flutter companion app instead (scenes flist, fcards,
 #       flayers, fweb; renderer and WebView embedding per run), see flutter/README.md.
 #   run-tsvbench.sh summary <file.json>
@@ -112,6 +113,10 @@ for s in d.get('scenes', []):
         r = e['raf']
         print(f"  web rAF: fps {f(r.get('fps'))}  p50 {f(r.get('p50'))}  p90 {f(r.get('p90'))}  p99 {f(r.get('p99'))}"
               f"  >16.7 {f(r.get('over16_pct'))}%  >25 {f(r.get('over25_pct'))}%  >33 {f(r.get('over33_pct'))}%")
+    if 'page' in e:
+        p = e['page']
+        print(f"  webgl: iters {p.get('gl_iters')}  GL frames {p.get('gl_frames')}  context lost {p.get('context_lost')}"
+              f"  restored {p.get('context_restored')}  errors {p.get('gl_errors')}")
     if 'rendered' in e:
         print(f"  video: {f(e.get('render_fps'))} fps shown, rendered={e.get('rendered')} late-drop={e.get('dropped_late')}"
               f" comp-drop={e.get('dropped_compositor')} long-gaps={e.get('render_long_intervals')}"
@@ -240,6 +245,7 @@ while [ $# -gt 0 ]; do
     --no-mem-touch) AMARGS+=(--ei mem_touch 0); shift;;
     --webviews) AMARGS+=(--ei webviews "$2"); shift 2;;
     --web-mb) AMARGS+=(--ei web_mb "$2"); shift 2;;
+    --gl-iters) AMARGS+=(--ei gl_iters "$2"); shift 2;;
     --baseline) MEM_BASE="$2"; AMARGS+=(--ei baseline_s "$2"); shift 2;;
     --hold) MEM_HOLD="$2"; AMARGS+=(--ei hold_s "$2"); shift 2;;
     --release) MEM_REL="$2"; AMARGS+=(--ei release_s "$2"); shift 2;;
