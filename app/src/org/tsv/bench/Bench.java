@@ -43,6 +43,7 @@ final class Bench {
     static final Scene[] SCENES = {
         new Scene("list", "List scroll", ListSceneActivity.class),
         new Scene("layers", "Layer stack / composition", LayerSceneActivity.class),
+        new Scene("stopgo", "Layer stack, stop and go", StopGoSceneActivity.class, false),
         new Scene("canvas", "Canvas 2D shapes", CanvasSceneActivity.class),
         new Scene("anim", "Animated UI cards", AnimSceneActivity.class),
         new Scene("web", "WebView dashboard", WebSceneActivity.class),
@@ -51,6 +52,8 @@ final class Bench {
         new Scene("brightness", "Adaptive brightness", BrightnessSceneActivity.class, false),
         // Memory-pressure workload for kernel memory A/B tests (smoothness under pressure).
         new Scene("memory", "Memory pressure", MemorySceneActivity.class, false),
+        // Not a smoothness scene: still scaling/crop cases for a display CRC check.
+        new Scene("tiles", "Still scaled tiles (CRC)", TilesSceneActivity.class, false),
     };
 
     static Scene find(String id) {

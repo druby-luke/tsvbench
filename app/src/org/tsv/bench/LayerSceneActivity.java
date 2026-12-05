@@ -35,7 +35,7 @@ import java.util.Random;
  * 3+ planes (window + 2 surfaces), or fall back to GPU (client) composition.
  */
 public class LayerSceneActivity extends SceneActivity {
-    private View layerA, layerB, layerC, layerD;
+    View layerA, layerB, layerC, layerD;
     private SurfaceRenderer rendererA;
 
     @Override
