@@ -13,8 +13,8 @@ import java.util.Random;
  * Scene: stop-and-go composition. The layer stack of the "layers" scene, but the layers move
  * for MOVE_S seconds and then rest for REST_S seconds, over and over. Every move goes from one
  * whole-pixel position to the next (smoothstep), so a resting layer has integer geometry and a
- * compositor may put it back on a hardware plane. SurfaceView A keeps redrawing its content
- * while it rests, so frames keep being composed.
+ * compositor may put it back on a hardware plane. SurfaceView A and Views B and C keep
+ * redrawing their content while they rest, so frames keep being composed every vsync.
  *
  * Phase changes are logged as "stopgo phase=move|rest cycle=N elapsed_ms=..." (elapsedRealtime,
  * the same clock as /proc/uptime) so a host script can line up compositor statistics with them.
@@ -66,6 +66,10 @@ public class StopGoSceneActivity extends LayerSceneActivity {
             layers[l].setTranslationX(x);
             layers[l].setTranslationY(y);
         }
+        // Keep the app window drawing every vsync while resting (as in the other scenes), so
+        // frame metrics count real hitches and not idle vsyncs. Content only, no movement.
+        layerB.invalidate();
+        layerC.invalidate();
         if (cycle != lastCycle || moving != lastMoving) {
             Log.i(Bench.TAG, "stopgo phase=" + (moving ? "move" : "rest") + " cycle=" + cycle
                     + " elapsed_ms=" + SystemClock.elapsedRealtime());

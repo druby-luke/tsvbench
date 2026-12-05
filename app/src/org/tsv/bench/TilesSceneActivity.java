@@ -41,12 +41,16 @@ public class TilesSceneActivity extends SceneActivity {
 
     @Override
     protected View createContent() {
-        WindowInsetsController c = getWindow().getInsetsController();
-        if (c != null) {
-            c.hide(WindowInsets.Type.systemBars());
-            c.setSystemBarsBehavior(WindowInsetsController.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE);
-        }
         FrameLayout root = new FrameLayout(this);
+        // The decor view exists only after setContentView(): hide the bars once attached.
+        root.post(() -> {
+            WindowInsetsController c = getWindow().getInsetsController();
+            if (c != null) {
+                c.hide(WindowInsets.Type.systemBars());
+                c.setSystemBarsBehavior(
+                        WindowInsetsController.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE);
+            }
+        });
         root.setBackgroundColor(Color.BLACK);
         for (int[] t : TILES) {
             SurfaceView sv = new SurfaceView(this);
