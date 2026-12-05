@@ -129,6 +129,9 @@ public class MainActivity extends Activity {
         guided = i.getBooleanExtra("guided", false);
         forceAuto = i.getBooleanExtra("force_auto", false);
         memArgs = MemorySceneActivity.argsFrom(i, runId);
+        // webgl scene: shader cost (loop count), passed through like the memory extras
+        int glIters = i.getIntExtra("gl_iters", -1);
+        if (glIters > 0) memArgs.putInt("gl_iters", glIters);
         String o = i.getStringExtra("orientation");
         if (o != null) orientation = o;
         SceneActivity.applyOrientation(this, orientation);

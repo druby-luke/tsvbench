@@ -47,6 +47,8 @@ final class Bench {
         new Scene("canvas", "Canvas 2D shapes", CanvasSceneActivity.class),
         new Scene("anim", "Animated UI cards", AnimSceneActivity.class),
         new Scene("web", "WebView dashboard", WebSceneActivity.class),
+        // WebGL load in a WebView (shader cost via the gl_iters extra), for GPU soak tests.
+        new Scene("webgl", "WebGL in a WebView", WebGlSceneActivity.class, false),
         new Scene("video", "Video decode (H.264)", VideoSceneActivity.class),
         // Not a smoothness scene: checks the light sensor and adaptive brightness.
         new Scene("brightness", "Adaptive brightness", BrightnessSceneActivity.class, false),

@@ -41,8 +41,13 @@ public class WebSceneActivity extends SceneActivity {
                 sceneReady();
             }
         });
-        web.loadUrl("file:///android_asset/dashboard.html");
+        web.loadUrl(pageUrl());
         return web;
+    }
+
+    /** Page to load; subclasses show another bundled page. */
+    protected String pageUrl() {
+        return "file:///android_asset/dashboard.html";
     }
 
     @Override
@@ -73,7 +78,17 @@ public class WebSceneActivity extends SceneActivity {
             if (cb == null) return;
             JSONObject e = new JSONObject();
             try {
-                JSONArray arr = new JSONArray(json);
+                // Either an array of rAF intervals, or {iv: [...], extra: {...}} from pages that
+                // report more (the extra fields are copied into the result as they are).
+                JSONArray arr;
+                if (json.trim().startsWith("{")) {
+                    JSONObject o = new JSONObject(json);
+                    arr = o.getJSONArray("iv");
+                    JSONObject x = o.optJSONObject("extra");
+                    if (x != null) e.put("page", x);
+                } else {
+                    arr = new JSONArray(json);
+                }
                 float[] iv = new float[arr.length()];
                 for (int i = 0; i < iv.length; i++) iv[i] = (float) arr.getDouble(i);
                 float[] sorted = iv.clone();
