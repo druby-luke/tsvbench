@@ -56,6 +56,8 @@ final class Bench {
         new Scene("memory", "Memory pressure", MemorySceneActivity.class, false),
         // Not a smoothness scene: still scaling/crop cases for a display CRC check.
         new Scene("tiles", "Still scaled tiles (CRC)", TilesSceneActivity.class, false),
+        // Not a smoothness scene: raw CPU, memory bandwidth and DRAM latency numbers.
+        new Scene("compute", "CPU and memory", ComputeSceneActivity.class, false),
     };
 
     static Scene find(String id) {

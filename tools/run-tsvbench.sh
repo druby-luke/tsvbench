@@ -97,9 +97,11 @@ def is_bright(s):
     return isinstance((s.get('extra') or {}).get('verdict'), str)
 def is_mem(s):
     return (s.get('extra') or {}).get('kind') == 'memory'
+def is_compute(s):
+    return (s.get('extra') or {}).get('kind') == 'compute'
 rows = []
 for s in d.get('scenes', []):
-    if is_bright(s): continue
+    if is_bright(s) or is_compute(s): continue
     row = [s.get('scene') + (' (hold)' if is_mem(s) else '')] + [f(m(s, k), n) for _, k, n in cols[1:]]
     if 'render_fps' in (s.get('extra') or {}):  # video: frames shown, not UI-thread frames
         row[1] = f(s['extra']['render_fps']) + '*'
@@ -121,6 +123,11 @@ for s in d.get('scenes', []):
         r = e['raf']
         print(f"  web rAF: fps {f(r.get('fps'))}  p50 {f(r.get('p50'))}  p90 {f(r.get('p90'))}  p99 {f(r.get('p99'))}"
               f"  >16.7 {f(r.get('over16_pct'))}%  >25 {f(r.get('over25_pct'))}%  >33 {f(r.get('over33_pct'))}%")
+    if 'load' in e:
+        ld = e['load']
+        print(f"  {s.get('scene')} load: WebView create {f(ld.get('webview_create_ms'), 0)} ms"
+              f"{' (first in process)' if ld.get('first_webview_in_process') else ''}"
+              f"  first visible {f(ld.get('first_visible_ms'), 0)} ms  page finished {f(ld.get('page_finished_ms'), 0)} ms")
     if 'page' in e:
         p = e['page']
         print(f"  webgl: iters {p.get('gl_iters')}  GL frames {p.get('gl_frames')}  context lost {p.get('context_lost')}"
@@ -129,6 +136,10 @@ for s in d.get('scenes', []):
         print(f"  video: {f(e.get('render_fps'))} fps shown, rendered={e.get('rendered')} late-drop={e.get('dropped_late')}"
               f" comp-drop={e.get('dropped_compositor')} long-gaps={e.get('render_long_intervals')}"
               f" src={e.get('source', '-')} enc={e.get('encoder')} dec={e.get('decoder')}")
+    if is_compute(s):
+        print(f"  compute: cpu 1T {f(e.get('cpu1_mops'))} Mops/s  cpu {e.get('threads')}T {f(e.get('cpuN_mops'))} Mops/s"
+              f"  copy 1T {f(e.get('copy1_mbs'), 0)} MB/s  copy {e.get('threads')}T {f(e.get('copyN_mbs'), 0)} MB/s"
+              f"  DRAM latency {f(e.get('latency_ns'))} ns{'  ERROR ' + e['error'] if e.get('error') else ''}")
     if 'surface_a_fps' in e:
         print(f"  layers: SurfaceView A {f(e.get('surface_a_fps'))} fps")
     if is_mem(s):
@@ -186,6 +197,11 @@ metrics = [('fps', 'fps', False), ('jank %', 'jank', True), ('gap jank %', 'gapj
     ('rAF p99', 'extra.raf.p99', True), ('rAF >25 %', 'extra.raf.over25_pct', True),
     ('rAF >33 %', 'extra.raf.over33_pct', True),
     ('SV A fps', 'extra.surface_a_fps', False),
+    ('web create ms', 'extra.load.webview_create_ms', True), ('page visible ms', 'extra.load.first_visible_ms', True),
+    ('page finished ms', 'extra.load.page_finished_ms', True),
+    ('cpu 1T Mops/s', 'extra.cpu1_mops', False), ('cpu all Mops/s', 'extra.cpuN_mops', False),
+    ('copy 1T MB/s', 'extra.copy1_mbs', False), ('copy all MB/s', 'extra.copyN_mbs', False),
+    ('DRAM latency ns', 'extra.latency_ns', True),
     ('video fps', 'extra.render_fps', False), ('video late-drop', 'extra.dropped_late', True),
     ('video comp-drop', 'extra.dropped_compositor', True), ('video long gaps', 'extra.render_long_intervals', True),
     ('lux median', 'extra.lux.median', None), ('lux readings', 'extra.lux.events_total', None),

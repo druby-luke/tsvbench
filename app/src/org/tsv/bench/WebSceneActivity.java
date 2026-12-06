@@ -1,5 +1,6 @@
 package org.tsv.bench;
 
+import android.os.SystemClock;
 import android.util.Log;
 import android.view.View;
 import android.webkit.JavascriptInterface;
@@ -20,13 +21,21 @@ import org.json.JSONObject;
 public class WebSceneActivity extends SceneActivity {
     private WebView web;
     private volatile ExtrasCallback pending;
+    /** First WebView of this process: its creation includes loading the WebView provider. */
+    private static boolean webViewCreatedBefore;
+    private boolean firstInProcess;
+    private long tCreate, tCreated, tLoad, tVisible, tFinished;
 
     @Override
     protected boolean readyOnCreate() { return false; }
 
     @Override
     protected View createContent() {
+        tCreate = SystemClock.elapsedRealtimeNanos();
+        firstInProcess = !webViewCreatedBefore;
+        webViewCreatedBefore = true;
         web = new WebView(this);
+        tCreated = SystemClock.elapsedRealtimeNanos();
         WebSettings s = web.getSettings();
         s.setJavaScriptEnabled(true);
         s.setAllowFileAccess(false);
@@ -37,10 +46,17 @@ public class WebSceneActivity extends SceneActivity {
         web.addJavascriptInterface(new Bridge(), "TsvBenchJs");
         web.setWebViewClient(new WebViewClient() {
             @Override
+            public void onPageCommitVisible(WebView v, String url) {
+                if (tVisible == 0) tVisible = SystemClock.elapsedRealtimeNanos();
+            }
+
+            @Override
             public void onPageFinished(WebView v, String url) {
+                if (tFinished == 0) tFinished = SystemClock.elapsedRealtimeNanos();
                 sceneReady();
             }
         });
+        tLoad = SystemClock.elapsedRealtimeNanos();
         web.loadUrl(pageUrl());
         return web;
     }
@@ -103,7 +119,21 @@ public class WebSceneActivity extends SceneActivity {
                 Log.w(Bench.TAG, "bad rAF report", ex);
                 try { e.put("raf_error", String.valueOf(ex.getMessage())); } catch (JSONException ignored) { }
             }
+            try {
+                e.put("load", loadTimes());
+            } catch (JSONException ignored) { }
             cb.done(e);
         }
+    }
+
+    /** WebView creation and page load times (ms); the page is bundled, so no network is involved. */
+    private JSONObject loadTimes() throws JSONException {
+        JSONObject l = new JSONObject();
+        l.put("first_webview_in_process", firstInProcess);
+        Stats.put(l, "webview_create_ms", (tCreated - tCreate) / 1e6f);
+        if (tVisible > 0) Stats.put(l, "first_visible_ms", (tVisible - tLoad) / 1e6f);
+        if (tFinished > 0) Stats.put(l, "page_finished_ms", (tFinished - tLoad) / 1e6f);
+        if (tFinished > 0) Stats.put(l, "create_to_finished_ms", (tFinished - tCreate) / 1e6f);
+        return l;
     }
 }

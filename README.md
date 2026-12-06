@@ -45,19 +45,28 @@ content on every vsync, so a vsync without a new frame is a real hitch, not an i
 | `tiles` | Not a smoothness scene and not part of "Run all": four still SurfaceView tiles with a per-pixel pattern (r = x, g = y, b = x xor y): a 600x200 buffer shown 600x201 directly above an unscaled tile, a 2x-scaled tile 101 px off the left edge (source crop starts at 50.5), a 600x150 buffer shown 601x150 1 px off the left edge; system bars hidden. Logs `tiles ready` | For a display CRC check (planes vs forced GPU composition): a lost, added or shifted row or column of a scaled or fractionally cropped layer changes the scanned-out frame |
 | `canvas` | One custom View drawing 300 alpha-blended circles, rects and rotated round-rects every frame | HWUI/Skia draw throughput, overdraw, GPU fill rate |
 | `anim` | 5x8 grid of 40 elevated cards with staggered infinite ValueAnimators (scale, alpha, elevation), cross-fading every 3 s with a detail screen that has a sliding highlight and a progress bar | Typical app motion: property animations, elevation shadows, alpha layers, cross-fade |
-| `web` | WebView with a bundled `dashboard.html` (CSS keyframe animations, transforms, a scrolling log, a clock, a sticky blurred header), scrolling itself from requestAnimationFrame at 600 px/s | Chromium/WebView rendering as in a kiosk or Home Assistant dashboard; rAF cadence |
+| `web` | WebView with a bundled `dashboard.html` (CSS keyframe animations, transforms, a scrolling log, a clock, a sticky blurred header), scrolling itself from requestAnimationFrame at 600 px/s | Chromium/WebView rendering as in a kiosk or Home Assistant dashboard; rAF cadence. Also reports load times in `extra.load`: WebView creation (the first WebView of the process includes loading the WebView provider, flagged `first_webview_in_process`), first visible and page finished after `loadUrl` (bundled page, no network) |
 | `video` | 1280x720@30 H.264 clip (3 s) generated in memory before the warm-up, decoded in a loop with the default `video/avc` decoder into a letterboxed SurfaceView, released with presentation timestamps | Decoder throughput, buffer queue to SurfaceFlinger, video-layer scaling (HWC or GPU) |
 | `brightness` | Not a smoothness scene and not part of "Run all": light sensor and adaptive brightness check, see below | Light sensor HAL/driver, the framework's auto-brightness loop |
+| `compute` | Not a smoothness scene and not part of "Run all": five steps of a fifth of the duration each, median of 3 rounds: integer work in a 16 KiB array on 1 thread and on every core (Mops/s), `System.arraycopy` between 32 MiB arrays on 1 thread and 4 MiB arrays per thread on every core (MB/s copied), and dependent random loads through a 32 MiB ring (ns per load). JSON `extra`: `cpu1_mops`, `cpuN_mops`, `copy1_mbs`, `copyN_mbs`, `latency_ns`, `threads` | CPU clock and core scaling, DRAM bandwidth and latency (bus/DDR frequency scaling); compares kernels, clocks and devices with the same code. Numbers include the ART JIT, so compare across Android versions with care |
 | `memory` | Not part of "Run all": baseline, then WebViews + Java heap + bitmaps up to a target, hold, release; an animated canvas runs throughout, see below | Kernel reclaim (kswapd, zram, THP, compaction), lmkd, smoothness under memory pressure |
+
+## Android versions
+
+TsvBench runs on Android 8.1 (API 27) and newer, so the same hardware can be compared across
+Android releases. Newer APIs are used only where they exist (`Compat.java`). On releases before
+Android 12 the frame deadline and GPU time are not reported: `deadline-late %` and `gpu` stay empty
+and jank counts vsync gaps only, so compare `gap jank %`, `missed vsyncs`, `interval` and `cpu`
+across releases. Before Android 13, back cancels a scene through `onBackPressed()`.
 
 ## Install
 
-Download `TsvBench-v3.2.apk` from the [Releases](../../releases) page, check it against
+Download `TsvBench-v3.6.apk` from the [Releases](../../releases) page, check it against
 `SHA256SUMS`, and install it with adb:
 
 ```sh
 sha256sum -c SHA256SUMS
-adb install -r TsvBench-v3.2.apk
+adb install -r TsvBench-v3.6.apk
 ```
 
 The release APK is signed with the **AOSP default test key**. If you have a TsvBench build
@@ -122,6 +131,7 @@ tools/run-tsvbench.sh build-b --overlay
 tools/run-tsvbench.sh als --scenes brightness --no-install            # passive brightness check
 tools/run-tsvbench.sh als-g --scenes brightness --guided --force-auto # someone follows the steps
 tools/run-tsvbench.sh thp-always --scenes memory --no-install         # memory pressure, defaults
+tools/run-tsvbench.sh oc --scenes compute --duration 20 --no-install   # CPU, memory bandwidth, DRAM latency
 tools/run-tsvbench.sh thp-madvise --scenes memory --mem-target 400 --webviews 3 --hold 60 --no-install
 tools/run-tsvbench.sh summary results/build-a.json
 tools/run-tsvbench.sh compare results/build-a.json results/build-b.json   # per scene: A, B, B-A, %
