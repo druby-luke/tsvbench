@@ -493,11 +493,11 @@ org.tsv.bench` first (results stored in the app are lost).
 
 ### Making a release
 
-1. Build the APK (route A or B), install it, run `tools/run-tsvbench.sh <label>` once on a device.
-2. Tag the commit and create the release with the APK and its checksum:
-   `sha256sum TsvBench-vX.Y.apk > SHA256SUMS`, then
-   `gh release create vX.Y TsvBench-vX.Y.apk SHA256SUMS --verify-tag --title ... --notes ...`.
-3. Note in the release text which key signed it and whether the Flutter app changed.
+`tools/release.sh` does it in one go: next version (v3.4 -> v3.5, or give `vX.Y`), APK built with
+`tools/build-apk-local.sh`, `SHA256SUMS`, annotated tag, push of `main` and the tag, and the GitHub
+release with the APK, the checksum and notes (the commit subjects since the previous tag, or
+`--notes-file`). `--dry-run` builds and shows everything without publishing. Install and run the APK
+on a device before releasing.
 
 ## Known limits
 
