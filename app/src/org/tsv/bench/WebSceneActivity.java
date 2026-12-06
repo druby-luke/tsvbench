@@ -25,6 +25,7 @@ public class WebSceneActivity extends SceneActivity {
     private static boolean webViewCreatedBefore;
     private boolean firstInProcess;
     private long tCreate, tCreated, tLoad, tVisible, tFinished;
+    private boolean cssApplied;
 
     @Override
     protected boolean readyOnCreate() { return false; }
@@ -53,6 +54,13 @@ public class WebSceneActivity extends SceneActivity {
             @Override
             public void onPageFinished(WebView v, String url) {
                 if (tFinished == 0) tFinished = SystemClock.elapsedRealtimeNanos();
+                String css = getIntent().getStringExtra("web_css");
+                if (css != null && !css.isEmpty() && !cssApplied) {
+                    cssApplied = true;
+                    v.evaluateJavascript("(function(){var s=document.createElement('style');s.textContent="
+                            + JSONObject.quote(css) + ";document.head.appendChild(s);})()", r -> sceneReady());
+                    return;
+                }
                 sceneReady();
             }
         });
@@ -121,6 +129,8 @@ public class WebSceneActivity extends SceneActivity {
             }
             try {
                 e.put("load", loadTimes());
+                String css = getIntent().getStringExtra("web_css");
+                if (css != null && !css.isEmpty()) e.put("web_css", css);
             } catch (JSONException ignored) { }
             cb.done(e);
         }

@@ -139,6 +139,13 @@ public class MainActivity extends Activity {
         // webgl scene: shader cost (loop count), passed through like the memory extras
         int glIters = i.getIntExtra("gl_iters", -1);
         if (glIters > 0) memArgs.putInt("gl_iters", glIters);
+        // web scenes: extra CSS appended to the page (base64, so any characters survive am start)
+        String css = i.getStringExtra("web_css_b64");
+        if (css != null && !css.isEmpty()) {
+            try {
+                memArgs.putString("web_css", new String(android.util.Base64.decode(css, 0), "UTF-8"));
+            } catch (Exception ignored) { }
+        }
         String o = i.getStringExtra("orientation");
         if (o != null) orientation = o;
         SceneActivity.applyOrientation(this, orientation);

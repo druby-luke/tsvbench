@@ -5,7 +5,7 @@
 #                   [--guided] [--force-auto]
 #                   [--mem-target MB] [--mem-step MB] [--mem-step-ms MS] [--mem-java MB]
 #                   [--mem-min-avail MB] [--no-mem-touch] [--webviews N] [--web-mb MB]
-#                   [--baseline S] [--hold S] [--release S] [--gl-iters N]
+#                   [--baseline S] [--hold S] [--release S] [--gl-iters N] [--web-css CSS]
 #                   [--app flutter [--renderer impeller|skia] [--webview-mode hc|tlhc]
 #                                  [--impeller-backend opengles|vulkan] [--engine-args "--flag ..."]]
 #       install the APK, run all (or the given) scenes unattended, pull the JSON to
@@ -15,6 +15,7 @@
 #       The memory-pressure scene also runs only when named (--scenes memory); the --mem-*,
 #       --webviews, --web-mb, --baseline, --hold and --release options set its workload.
 #       --gl-iters sets the shader loop count of the webgl scene (named only: --scenes webgl).
+#       --web-css CSS appends a style sheet to the page of the web/webgl scenes (A/B of page features).
 #       --app flutter runs the TsvBench Flutter companion app instead (scenes flist, fcards,
 #       flayers, fweb; renderer and WebView embedding per run), see flutter/README.md.
 #   run-tsvbench.sh summary <file.json>
@@ -353,6 +354,7 @@ while [ $# -gt 0 ]; do
     --webviews) AMARGS+=(--ei webviews "$2"); shift 2;;
     --web-mb) AMARGS+=(--ei web_mb "$2"); shift 2;;
     --gl-iters) AMARGS+=(--ei gl_iters "$2"); shift 2;;
+    --web-css) [ -n "$2" ] && AMARGS+=(--es web_css_b64 "$(printf '%s' "$2" | base64 -w0)"); shift 2;;
     --baseline) MEM_BASE="$2"; AMARGS+=(--ei baseline_s "$2"); shift 2;;
     --hold) MEM_HOLD="$2"; AMARGS+=(--ei hold_s "$2"); shift 2;;
     --release) MEM_REL="$2"; AMARGS+=(--ei release_s "$2"); shift 2;;
