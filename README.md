@@ -96,6 +96,7 @@ Optional extras:
 | `--es label NAME` | label stored in the results and the file name | `autorun` |
 | `--es runid ID` | run id stored in the results and log lines | current time in ms |
 | `--es scenes list,layers,canvas,anim,web,video` | which scenes to run, in this order (add `brightness` to include the brightness check) | all six smoothness scenes |
+| `--es web_css_b64 <base64 CSS>` (runner: `--web-css CSS`) | style sheet appended to the page of the `web` and `webgl` scenes, to A/B page features (for example `*{animation:none!important}`); stored as `extra.web_css` | none |
 | `--ei duration 15` | measured seconds per scene | 15 |
 | `--ei warmup 2` | warm-up seconds per scene (not counted) | 2 |
 | `--es orientation portrait\|landscape\|any` | requested orientation | `portrait` |
