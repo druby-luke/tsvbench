@@ -81,6 +81,7 @@ public class MainActivity extends Activity {
     private long runStartMs;
     private TextView info, status;
     private LinearLayout results;
+    private LinearLayout storageBox;
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -96,6 +97,7 @@ public class MainActivity extends Activity {
     @Override
     protected void onResume() {
         super.onResume();
+        showStorage();
         if (writeSettingsBtn != null) {
             writeSettingsBtn.setVisibility(Settings.System.canWrite(this) ? View.GONE : View.VISIBLE);
         }
@@ -113,6 +115,12 @@ public class MainActivity extends Activity {
     }
 
     private void handleIntent(Intent i) {
+        if (i != null && i.hasExtra("storage_b64")) {
+            boolean ok = StorageHealth.saveFromRunner(this, i.getStringExtra("storage_b64"));
+            Log.i(Bench.TAG, "STORAGE from runner " + (ok ? "saved" : "unreadable"));
+            i.removeExtra("storage_b64");
+            showStorage();
+        }
         if (i == null || !i.getBooleanExtra("autorun", false)) return;
         if (running) {
             Log.w(Bench.TAG, "autorun ignored: a run is already in progress");
@@ -266,6 +274,13 @@ public class MainActivity extends Activity {
         l.addView(writeSettingsBtn, wlp);
         buttons.add(writeSettingsBtn);
 
+        storageBox = new LinearLayout(this);
+        storageBox.setOrientation(LinearLayout.VERTICAL);
+        LinearLayout.LayoutParams slp = new LinearLayout.LayoutParams(-1, ViewGroup.LayoutParams.WRAP_CONTENT);
+        slp.topMargin = dp(12);
+        l.addView(storageBox, slp);
+        showStorage();
+
         TextView rh = text(24, FG);
         rh.setText("Results");
         rh.setTypeface(Typeface.DEFAULT_BOLD);
@@ -307,8 +322,7 @@ public class MainActivity extends Activity {
         return Build.DISPLAY + "\nAndroid " + Build.VERSION.RELEASE + " (SDK " + Build.VERSION.SDK_INT
                 + ")  " + (d != null ? String.format(Locale.US, "%.1f Hz", d.getRefreshRate()) : "")
                 + "\nwarm-up " + warmupMs / 1000 + " s, measure " + durationMs / 1000 + " s per scene"
-                + (overlay ? ", overlay on" : "")
-                + "\n" + StorageHealth.summary(StorageHealth.collect());
+                + (overlay ? ", overlay on" : "");
     }
 
     private void updateSceneButton(String id) {
@@ -337,6 +351,55 @@ public class MainActivity extends Activity {
     }
 
     /** One card per scene: 4 key numbers large, secondary numbers below. */
+    /** Storage health card: wear estimates, spare blocks and free space (see StorageHealth). */
+    private void showStorage() {
+        if (storageBox == null) return;
+        storageBox.removeAllViews();
+        JSONObject o = StorageHealth.current(this);
+        LinearLayout c = new LinearLayout(this);
+        c.setOrientation(LinearLayout.VERTICAL);
+        GradientDrawable bg = new GradientDrawable();
+        bg.setCornerRadius(dp(12));
+        bg.setColor(CARD);
+        c.setBackground(bg);
+        c.setPadding(dp(14), dp(12), dp(14), dp(12));
+        TextView h = text(22, FG);
+        h.setTypeface(Typeface.DEFAULT_BOLD);
+        String type = o.optString("type", "?");
+        h.setText("Storage health (" + ("emmc".equals(type) ? "eMMC" : "ufs".equals(type) ? "UFS" : type) + ")");
+        c.addView(h);
+        StringBuilder sb = new StringBuilder();
+        if (o.optBoolean("readable")) {
+            String v = o.optString("verdict", "UNKNOWN");
+            TextView vt = text(32, "OK".equals(v) ? GOOD : "WARN".equals(v) ? WARN : "FAIL".equals(v) ? BAD : DIM);
+            vt.setText(v);
+            c.addView(vt);
+            sb.append("Wear estimate A: ").append(o.optString("life_a_text", "-"))
+              .append("\nWear estimate B: ").append(o.optString("life_b_text", "-"))
+              .append("\nSpare blocks: ").append(o.optString("pre_eol_text", "-"));
+            if (o.has("name")) {
+                sb.append("\nChip: ").append(o.optString("name")).append(", made ").append(o.optString("date", "-"))
+                  .append(", fw ").append(o.optString("fwrev", "-"));
+            }
+        } else {
+            sb.append("Wear: not readable by apps on this build. Run tools/run-tsvbench.sh storage ")
+              .append("(adb root) once; the values then show here.");
+        }
+        if (o.has("data_total_mb")) {
+            sb.append(String.format(Locale.US, "\nData: %.1f of %.1f GB free",
+                    o.optLong("data_free_mb") / 1024.0, o.optLong("data_total_mb") / 1024.0));
+        }
+        long at = o.optLong("measured_at_ms", 0);
+        sb.append("\nSource: ").append(o.optString("source", "-"));
+        if (at > 0) {
+            sb.append(", ").append(new SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.US).format(new Date(at)));
+        }
+        TextView d = text(16, DIM);
+        d.setText(sb.toString());
+        c.addView(d);
+        storageBox.addView(c);
+    }
+
     private View resultCard(JSONObject r) {
         JSONObject ex = r.optJSONObject("extra");
         if (ex != null && ex.has("verdict")) return brightnessCard(r, ex);
@@ -704,7 +767,7 @@ public class MainActivity extends Activity {
             b.put("sdk", Build.VERSION.SDK_INT);
             b.put("incremental", Build.VERSION.INCREMENTAL);
             root.put("build", b);
-            root.put("storage", StorageHealth.collect());
+            root.put("storage", StorageHealth.current(this));
             Display d = getDisplay();
             if (d != null) Stats.put(root, "refresh_hz", d.getRefreshRate());
             root.put("density_dpi", getResources().getDisplayMetrics().densityDpi);

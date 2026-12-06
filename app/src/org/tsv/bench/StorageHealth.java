@@ -1,6 +1,9 @@
 package org.tsv.bench;
 
+import android.content.Context;
+import android.content.SharedPreferences;
 import android.os.Environment;
+import android.util.Base64;
 import android.os.StatFs;
 
 import org.json.JSONException;
@@ -118,6 +121,48 @@ final class StorageHealth {
         if ((eol != null && eol == 2) || worst >= 8) return "WARN";
         if (worst == 0 && (eol == null || eol == 0)) return "UNKNOWN";
         return "OK";
+    }
+
+    private static final String PREFS = "storage", KEY_ADB = "adb_json", KEY_AT = "adb_at";
+
+    /**
+     * Store wear registers read by the adb runner (the app itself may not read them). The runner
+     * passes them as base64 JSON: am start ... --es storage_b64 <base64>.
+     */
+    static boolean saveFromRunner(Context ctx, String b64) {
+        try {
+            JSONObject o = new JSONObject(new String(Base64.decode(b64, Base64.DEFAULT), "UTF-8"));
+            ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
+                    .putString(KEY_ADB, o.toString()).putLong(KEY_AT, System.currentTimeMillis()).apply();
+            return true;
+        } catch (Exception e) {
+            return false;
+        }
+    }
+
+    /**
+     * What the app can read itself (free space, maybe the registers), completed with the last values
+     * the runner sent when the app cannot read the registers. Adds measured_at_ms for runner values.
+     */
+    static JSONObject current(Context ctx) {
+        JSONObject o = collect();
+        if (o.optBoolean("readable")) return o;
+        SharedPreferences p = ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE);
+        String j = p.getString(KEY_ADB, null);
+        if (j == null) return o;
+        try {
+            JSONObject a = new JSONObject(j);
+            if (!a.optBoolean("readable")) return o;
+            for (java.util.Iterator<String> it = a.keys(); it.hasNext(); ) {
+                String k = it.next();
+                if (!k.startsWith("data_")) o.put(k, a.get(k));   // free space stays live
+            }
+            o.put("source", "adb (last runner read)");
+            o.put("measured_at_ms", p.getLong(KEY_AT, 0));
+            o.remove("note");
+        } catch (JSONException ignored) {
+        }
+        return o;
     }
 
     /** One line for the main screen. */

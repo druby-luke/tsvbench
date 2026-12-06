@@ -241,6 +241,14 @@ storage_raw() {
     fi
     df -k /data 2>/dev/null | tail -1 | awk "{print \"data_df=\" \$2 \" \" \$4}"' 2>/dev/null | tr -d '\r'
 }
+# storage_to_app <json>: hand the values to the app, which cannot read the registers itself, so its
+# main screen shows them (base64 avoids quoting through adb shell)
+storage_to_app() {
+  local b; b="$(printf '%s' "$1" | base64 -w0)"
+  # sent twice: right after an install or a force-stop the first intent can miss the starting app
+  "$ADB" shell am start -n "$PKG/.MainActivity" --es storage_b64 "$b" >/dev/null 2>&1 || true
+  sleep 2; "$ADB" shell am start -n "$PKG/.MainActivity" --es storage_b64 "$b" >/dev/null 2>&1 || true
+}
 read -r -d '' STORAGE_PY <<'EOF' || true
 import json, sys
 def num(v):
@@ -298,8 +306,13 @@ case "${1:-}" in
   summary) summary "$2"; exit 0;;
   compare) compare "$2" "$3"; exit 0;;
   storage) "$ADB" get-state >/dev/null
-           storage_raw | python3 -I -c "$STORAGE_PY
-o = decode(sys.stdin.read()); print(line(o)); print(json.dumps(o, indent=1))"; exit 0;;
+           SJ="$(storage_raw | python3 -I -c "$STORAGE_PY
+o = decode(sys.stdin.read()); print(json.dumps(o, indent=1))")"
+           python3 -I -c "$STORAGE_PY
+print(line(json.loads(sys.argv[1])))" "$SJ"; echo "$SJ"
+           python3 -I -c "import json,sys; sys.exit(0 if json.loads(sys.argv[1]).get('readable') else 1)" "$SJ" \
+             && storage_to_app "$SJ" && echo "sent to the app (main screen, Storage health card)"
+           exit 0;;
 esac
 
 LABEL="$1"; shift
@@ -451,6 +464,9 @@ if o.get('readable') or not (d.get('storage') or {}).get('readable'):
         if k not in o and k in app: o[k] = app[k]
     d['storage'] = o
 json.dump(d, open(sys.argv[1], 'w'), indent=1)" "$TMP" "$STRAW" || true
+  SJ="$(python3 -I -c "import json,sys; s=json.load(open(sys.argv[1])).get('storage') or {}
+print(json.dumps(s) if s.get('readable') and s.get('source') == 'adb' else '')" "$TMP" 2>/dev/null || true)"
+  [ -n "$SJ" ] && storage_to_app "$SJ"
 fi
 mv "$TMP" "$OUT"
 echo "saved $OUT"

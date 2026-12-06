@@ -388,9 +388,15 @@ Every run records the built-in storage's health in the JSON (`storage`), and the
 | `name`, `manfid`, `date`, `fwrev` | eMMC model, manufacturer id, manufacturing date, firmware (no serial number or CID) |
 | `source` | `adb` (read by the runner) or `app` |
 
+The main screen has a **Storage health** card: verdict (OK / WARN / FAIL), both wear estimates, the
+spare-block state, chip model, free space, and where the values came from.
+
 Apps are normally not allowed to read the wear registers (SELinux), so the app alone usually reports
 only free space. `tools/run-tsvbench.sh` reads them through adb (needs `adb root`, i.e. a userdebug or
 eng build) after each run, and `tools/run-tsvbench.sh storage` prints them without running scenes.
+Both hand the values to the app (`am start ... --es storage_b64 <base64 JSON>`); the app keeps the last
+values with their time, shows them on the card and puts them in later runs' JSON
+(`source: "adb (last runner read)"`, `measured_at_ms`). Free space is always read live.
 
 ## How the metrics are defined
 
