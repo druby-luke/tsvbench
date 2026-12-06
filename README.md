@@ -125,6 +125,7 @@ tools/run-tsvbench.sh thp-always --scenes memory --no-install         # memory p
 tools/run-tsvbench.sh thp-madvise --scenes memory --mem-target 400 --webviews 3 --hold 60 --no-install
 tools/run-tsvbench.sh summary results/build-a.json
 tools/run-tsvbench.sh compare results/build-a.json results/build-b.json   # per scene: A, B, B-A, %
+tools/run-tsvbench.sh storage                                         # eMMC/UFS wear + spare blocks (adb root)
 ```
 
 Environment variables: `APK` (default: the newest `TsvBench*.apk` in the current
@@ -373,6 +374,24 @@ The `RESULT` line adds `mem_alloc_mb`, `mem_bitmap_mb`, `mem_java_mb`, `mem_web_
 table plus a memory block with one line per phase; `compare` adds the memory numbers and
 per-phase jank.
 
+## Storage health
+
+Every run records the built-in storage's health in the JSON (`storage`), and the main screen shows it:
+
+| field | meaning |
+|---|---|
+| `type` | `emmc` or `ufs` |
+| `life_a`, `life_b` (+ `_text`) | the device's own wear estimates for its two memory types, in 10 % steps of the rated erase cycles: 1 = 0-10 % used ... 10 = 90-100 %, 11 = beyond the rated life, 0 = not reported |
+| `pre_eol` (+ `_text`) | spare (reserved) blocks: 1 normal, 2 warning (80 % used), 3 urgent (90 % used) |
+| `verdict` | OK, WARN (estimate 8+ or spare blocks warning), FAIL (estimate 10+ or urgent), UNKNOWN |
+| `data_total_mb`, `data_free_mb` | size and free space of /data |
+| `name`, `manfid`, `date`, `fwrev` | eMMC model, manufacturer id, manufacturing date, firmware (no serial number or CID) |
+| `source` | `adb` (read by the runner) or `app` |
+
+Apps are normally not allowed to read the wear registers (SELinux), so the app alone usually reports
+only free space. `tools/run-tsvbench.sh` reads them through adb (needs `adb root`, i.e. a userdebug or
+eng build) after each run, and `tools/run-tsvbench.sh storage` prints them without running scenes.
+
 ## How the metrics are defined
 
 All times are in ms. "Frames" are frames the scene's window produced (HWUI FrameMetrics,
@@ -427,9 +446,13 @@ available.
 
 ## Build from source
 
-`app/` is an AOSP `android_app` module (`Android.bp`). Copy it into an AOSP or LineageOS
-source tree, for example as `packages/apps/TsvBench` or
-`device/<vendor>/<device>/apps/TsvBench`, then build it:
+`app/` is a plain Java app without Gradle: an AOSP `android_app` module (`Android.bp`) that can also be
+built with the Android SDK alone. Two routes give the same APK contents.
+
+### Route A: inside an AOSP or LineageOS tree (how the releases are built)
+
+Copy `app/` into the source tree, for example as `packages/apps/TsvBench` or
+`device/<vendor>/<device>/apps/TsvBench`, then:
 
 ```sh
 source build/envsetup.sh
@@ -438,9 +461,37 @@ m TsvBench
 adb install -r out/target/product/<device>/system/app/TsvBench/TsvBench.apk
 ```
 
-It doesn't need to be in `PRODUCT_PACKAGES`; it's meant to be installed separately with adb.
-A build from a tree that uses its own release keys is signed differently from the release
-APK, so uninstall one before installing the other.
+It doesn't need to be in `PRODUCT_PACKAGES`; it's meant to be installed separately with adb. The
+build signs it with the tree's default key; in a test-keys tree that is the public AOSP test key,
+which is what the release APKs carry (certificate SHA-256 `a40da80a...5dc`). The version code is the
+tree's platform SDK level. The releases so far were built in a LineageOS 24 tree by putting `app/`
+temporarily in place of the device tree's own `apps/TsvBench` copy, running `m TsvBench`, and putting
+the original back.
+
+### Route B: Android SDK only (`tools/build-apk-local.sh`)
+
+```sh
+tools/build-apk-local.sh TsvBench-local.apk
+```
+
+Needs the Android SDK (`~/Android/Sdk` or `ANDROID_SDK`: build-tools with aapt2/d8/zipalign/apksigner,
+and a `platforms/android-NN`). It uses `javac` if a JDK is installed, otherwise a JDK container
+(`podman run eclipse-temurin:21-jdk`). Steps: aapt2 compile/link (manifest, resources, assets,
+R.java), javac against `android.jar`, d8, zipalign, apksigner. By default it signs with the public AOSP
+test key (downloaded once from AOSP into `~/.cache/tsvbench-testkey/`) and version code 37, so the
+result installs over a release with `adb install -r`. Set `KEY_PK8`/`KEY_PEM` for your own key,
+`VERSION_CODE`/`VERSION_NAME`/`PLATFORM` to override the defaults.
+
+An APK signed with a different key than the installed one has to replace it: `adb uninstall
+org.tsv.bench` first (results stored in the app are lost).
+
+### Making a release
+
+1. Build the APK (route A or B), install it, run `tools/run-tsvbench.sh <label>` once on a device.
+2. Tag the commit and create the release with the APK and its checksum:
+   `sha256sum TsvBench-vX.Y.apk > SHA256SUMS`, then
+   `gh release create vX.Y TsvBench-vX.Y.apk SHA256SUMS --verify-tag --title ... --notes ...`.
+3. Note in the release text which key signed it and whether the Flutter app changed.
 
 ## Known limits
 
