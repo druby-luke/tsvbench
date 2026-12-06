@@ -111,7 +111,7 @@ final class FrameCollector implements Window.OnFrameMetricsAvailableListener, Ch
         if (!measuring) return;
         if (fm.getMetric(FrameMetrics.FIRST_DRAW_FRAME) == 1) return;
         long totalNs = fm.getMetric(FrameMetrics.TOTAL_DURATION);
-        long deadline = fm.getMetric(FrameMetrics.DEADLINE);
+        long deadline = Compat.deadline(fm);
         long vsync = fm.getMetric(FrameMetrics.VSYNC_TIMESTAMP);
         long uiNs = fm.getMetric(FrameMetrics.INPUT_HANDLING_DURATION)
                 + fm.getMetric(FrameMetrics.ANIMATION_DURATION)
@@ -123,7 +123,8 @@ final class FrameCollector implements Window.OnFrameMetricsAvailableListener, Ch
         synchronized (this) {
             frames++;
             latency.add(ms(totalNs));
-            gpu.add(ms(fm.getMetric(FrameMetrics.GPU_DURATION)));
+            long gpuNs = Compat.gpuDuration(fm);
+            if (gpuNs >= 0) gpu.add(ms(gpuNs));
             uiT.add(ms(uiNs));
             rtT.add(ms(rtNs));
             cpu.add(ms(uiNs + rtNs));

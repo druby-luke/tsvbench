@@ -19,7 +19,6 @@ import android.util.TypedValue;
 import android.view.Gravity;
 import android.view.View;
 import android.view.ViewGroup;
-import android.view.WindowInsets;
 import android.widget.Button;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
@@ -117,7 +116,7 @@ public class BrightnessSceneActivity extends SceneActivity implements SensorEven
                 }
             }
         }
-        probe.init(getDisplay());
+        probe.init(Compat.display(this));
         data.brSource = probe.source;
         data.quantum = probe.quantum();
         data.sources = probe.sources;
@@ -399,11 +398,7 @@ public class BrightnessSceneActivity extends SceneActivity implements SensorEven
         ScrollView sv = new ScrollView(this);
         sv.setBackgroundColor(BG);
         sv.setFillViewport(true);
-        sv.setOnApplyWindowInsetsListener((v, insets) -> {
-            android.graphics.Insets b = insets.getInsets(WindowInsets.Type.systemBars());
-            v.setPadding(b.left, b.top, b.right, b.bottom);
-            return WindowInsets.CONSUMED;
-        });
+        Compat.padSystemBars(sv, 0, 0, 0, 0);
         LinearLayout l = new LinearLayout(this);
         l.setOrientation(LinearLayout.VERTICAL);
         l.setPadding(dp(16), dp(12), dp(16), dp(16));

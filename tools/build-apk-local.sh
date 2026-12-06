@@ -28,7 +28,7 @@ mkdir -p "$W/res" "$W/gen" "$W/classes" "$W/dex"
 # 1. resources -> R.java + base APK with manifest, resources and assets
 "$BT/aapt2" compile --dir "$APP/res" -o "$W/res/"
 "$BT/aapt2" link -o "$W/base.apk" -I "$JAR" --manifest "$APP/AndroidManifest.xml" -A "$APP/assets" \
-  --java "$W/gen" --min-sdk-version 34 --target-sdk-version "$VCODE" \
+  --java "$W/gen" --min-sdk-version 27 --target-sdk-version "$VCODE" \
   --version-code "$VCODE" --version-name "$VNAME" "$W"/res/*.flat
 
 # 2. javac (local JDK if there is one, else a JDK container)
@@ -44,7 +44,7 @@ else
 fi
 
 # 3. dex, add to the APK, align, sign
-"$BT/d8" --release --min-api 34 --lib "$JAR" --output "$W/dex" $(find "$W/classes" -name '*.class')
+"$BT/d8" --release --min-api 27 --lib "$JAR" --output "$W/dex" $(find "$W/classes" -name '*.class')
 cp "$W/base.apk" "$W/unsigned.apk"
 (cd "$W/dex" && zip -q -j "$W/unsigned.apk" classes*.dex)
 "$BT/zipalign" -f -p 4 "$W/unsigned.apk" "$W/aligned.apk"

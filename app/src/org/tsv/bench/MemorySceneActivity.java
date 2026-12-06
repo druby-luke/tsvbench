@@ -19,13 +19,11 @@ import android.util.TypedValue;
 import android.view.Gravity;
 import android.view.View;
 import android.view.ViewGroup;
-import android.view.WindowInsets;
 import android.webkit.JavascriptInterface;
 import android.webkit.RenderProcessGoneDetail;
 import android.webkit.WebSettings;
 import android.webkit.WebView;
 import android.webkit.WebViewClient;
-import android.webkit.WebViewRenderProcess;
 import android.widget.LinearLayout;
 import android.widget.TextView;
 
@@ -729,25 +727,13 @@ public class MemorySceneActivity extends SceneActivity implements ComponentCallb
         // The renderer process would otherwise stay alive (and keep memory) until the app
         // exits. Terminate it while the WebViews still hold a valid handle (its "gone"
         // callbacks are ignored once the release has started), then destroy the WebViews.
-        WebViewRenderProcess rp = null;
-        for (WebView w : webs) {
-            if (w == null) continue;
-            try {
-                rp = w.getWebViewRenderProcess();
-            } catch (RuntimeException ignored) {
-            }
-            if (rp != null) break;
-        }
+        String term = Compat.terminateWebRenderer(webs);
         int destroyed = 0;
         boolean anyWeb = false;
         for (WebView w : webs) anyWeb |= w != null;
-        if (rp != null) {
-            try {
-                rendererTerminated = rp.terminate();
-                rendererTerminateResult = rendererTerminated ? "terminated" : "terminate_refused";
-            } catch (RuntimeException e) {
-                rendererTerminateResult = "terminate_failed";
-            }
+        if (term != null) {
+            rendererTerminated = "terminated".equals(term);
+            rendererTerminateResult = term;
         } else if (anyWeb) {
             rendererTerminateResult = "no_handle";
         }
@@ -1094,11 +1080,7 @@ public class MemorySceneActivity extends SceneActivity implements ComponentCallb
         LinearLayout l = new LinearLayout(this);
         l.setOrientation(LinearLayout.VERTICAL);
         l.setBackgroundColor(BG);
-        l.setOnApplyWindowInsetsListener((v, insets) -> {
-            android.graphics.Insets b = insets.getInsets(WindowInsets.Type.systemBars());
-            v.setPadding(b.left + dp(16), b.top + dp(10), b.right + dp(16), b.bottom + dp(10));
-            return WindowInsets.CONSUMED;
-        });
+        Compat.padSystemBars(l, dp(16), dp(10), dp(16), dp(10));
 
         TextView title = text(24, DIM);
         title.setText("Memory pressure");

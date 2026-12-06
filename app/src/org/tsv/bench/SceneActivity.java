@@ -18,7 +18,6 @@ import android.view.Gravity;
 import android.view.ViewGroup;
 import android.widget.FrameLayout;
 import android.widget.TextView;
-import android.window.OnBackInvokedDispatcher;
 
 import org.json.JSONException;
 import org.json.JSONObject;
@@ -105,7 +104,7 @@ abstract class SceneActivity extends Activity implements Choreographer.FrameCall
         warmupMs = getIntent().getIntExtra(Bench.EXTRA_WARMUP_MS, 2000);
         durationMs = getIntent().getIntExtra(Bench.EXTRA_DURATION_MS, 15000);
         applyOrientation(this, getIntent().getStringExtra(Bench.EXTRA_ORIENTATION));
-        Display d = getDisplay();
+        Display d = Compat.display(this);
         if (d != null && d.getRefreshRate() > 1f) {
             refreshHz = d.getRefreshRate();
             periodMs = 1000f / refreshHz;
@@ -119,8 +118,13 @@ abstract class SceneActivity extends Activity implements Choreographer.FrameCall
         // createContent() may adjust warmupMs/durationMs (e.g. the brightness scene).
         main.postDelayed(watchdog, warmupMs + (selfTimed() ? 0L : durationMs) + 30000L + extraTimeoutMs());
         if (readyOnCreate()) main.post(this::sceneReady);
-        getOnBackInvokedDispatcher().registerOnBackInvokedCallback(
-                OnBackInvokedDispatcher.PRIORITY_DEFAULT, () -> fail("cancelled"));
+        Compat.onBack(this, () -> fail("cancelled"));
+    }
+
+    @Override
+    @SuppressWarnings("deprecation")
+    public void onBackPressed() {
+        fail("cancelled");   // releases before 33 (no OnBackInvokedDispatcher)
     }
 
     // ---- optional overlay (off by default: it is an extra view that redraws once per second)
@@ -252,7 +256,7 @@ abstract class SceneActivity extends Activity implements Choreographer.FrameCall
             View root = getWindow().getDecorView();
             r.put("window", root.getWidth() + "x" + root.getHeight());
             r.put("density_dpi", dm.densityDpi);
-            Stats.put(r, "animator_duration_scale", ValueAnimator.getDurationScale());
+            Stats.put(r, "animator_duration_scale", Compat.animatorDurationScale(this));
             if (interrupted) r.put("interrupted", true);
             if (overlay != null) r.put("overlay", true);
             if (error != null) r.put("error", error);

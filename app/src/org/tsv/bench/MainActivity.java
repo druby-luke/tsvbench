@@ -20,7 +20,6 @@ import android.view.Display;
 import android.view.Gravity;
 import android.view.View;
 import android.view.ViewGroup;
-import android.view.WindowInsets;
 import android.view.WindowManager;
 import android.widget.Button;
 import android.widget.LinearLayout;
@@ -192,11 +191,7 @@ public class MainActivity extends Activity {
         int pad = dp(16);
         l.setPadding(pad, pad, pad, pad);
         sv.addView(l);
-        sv.setOnApplyWindowInsetsListener((v, insets) -> {
-            android.graphics.Insets b = insets.getInsets(WindowInsets.Type.systemBars());
-            v.setPadding(b.left, b.top, b.right, b.bottom);
-            return WindowInsets.CONSUMED;
-        });
+        Compat.padSystemBars(sv, 0, 0, 0, 0);
 
         TextView title = text(34, FG);
         title.setText("TsvBench");
@@ -318,7 +313,7 @@ public class MainActivity extends Activity {
     }
 
     private String buildInfo() {
-        Display d = getDisplay();
+        Display d = Compat.display(this);
         return Build.DISPLAY + "\nAndroid " + Build.VERSION.RELEASE + " (SDK " + Build.VERSION.SDK_INT
                 + ")  " + (d != null ? String.format(Locale.US, "%.1f Hz", d.getRefreshRate()) : "")
                 + "\nwarm-up " + warmupMs / 1000 + " s, measure " + durationMs / 1000 + " s per scene"
@@ -768,7 +763,7 @@ public class MainActivity extends Activity {
             b.put("incremental", Build.VERSION.INCREMENTAL);
             root.put("build", b);
             root.put("storage", StorageHealth.current(this));
-            Display d = getDisplay();
+            Display d = Compat.display(this);
             if (d != null) Stats.put(root, "refresh_hz", d.getRefreshRate());
             root.put("density_dpi", getResources().getDisplayMetrics().densityDpi);
             root.put("warmup_ms", warmupMs);

@@ -8,8 +8,6 @@ import android.view.Gravity;
 import android.view.SurfaceHolder;
 import android.view.SurfaceView;
 import android.view.View;
-import android.view.WindowInsets;
-import android.view.WindowInsetsController;
 import android.widget.FrameLayout;
 
 import org.json.JSONException;
@@ -43,14 +41,7 @@ public class TilesSceneActivity extends SceneActivity {
     protected View createContent() {
         FrameLayout root = new FrameLayout(this);
         // The decor view exists only after setContentView(): hide the bars once attached.
-        root.post(() -> {
-            WindowInsetsController c = getWindow().getInsetsController();
-            if (c != null) {
-                c.hide(WindowInsets.Type.systemBars());
-                c.setSystemBarsBehavior(
-                        WindowInsetsController.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE);
-            }
-        });
+        root.post(() -> Compat.hideSystemBars(getWindow()));
         root.setBackgroundColor(Color.BLACK);
         for (int[] t : TILES) {
             SurfaceView sv = new SurfaceView(this);
