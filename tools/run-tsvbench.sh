@@ -19,6 +19,8 @@
 #       flayers, fweb; renderer and WebView embedding per run), see flutter/README.md.
 #   run-tsvbench.sh summary <file.json>
 #   run-tsvbench.sh compare <a.json> <b.json>
+#   run-tsvbench.sh storage        eMMC/UFS wear estimates and spare-block state of the device (needs adb root
+#                                  for the wear registers; every run also records them in the JSON)
 # Env: ADB (default adb), ANDROID_SERIAL (device select),
 #      APK (default: newest TsvBench*.apk, or TsvBenchFlutter*.apk with --app flutter, in the current
 #      directory, else next to this script),
@@ -77,6 +79,12 @@ if d.get('hwc'):
     print(f"drm_hwcomposer during the run: {h.get('frames')} frames, efficiency {f(h.get('efficiency'), 3)}, "
           f"GPU pixel share {f(h.get('gpu_pixel_share'), 3)}, failed test commits {h.get('failed_test_commits')}, "
           f"flattened {h.get('flattened')}")
+if d.get('storage'):
+    st = d['storage']; ln = f"storage ({st.get('source')}): {st.get('type')}"
+    if st.get('data_total_mb'): ln += f", data {st['data_free_mb']/1024:.1f} of {st['data_total_mb']/1024:.1f} GB free"
+    ln += (f", wear A {st.get('life_a_text')}, B {st.get('life_b_text')}, spare blocks {st.get('pre_eol_text')} -> {st.get('verdict')}"
+           if st.get('readable') else ", wear: " + st.get('note', 'not readable'))
+    print(ln)
 if d.get('flutter'):
     fl = d['flutter']
     print(f"Flutter app: renderer={fl.get('renderer')}  impeller_backend={fl.get('impeller_backend')}"
@@ -218,10 +226,80 @@ for sc in order:
 EOF
 }
 
+# Storage health from sysfs, read through adb (wear registers need adb root on most builds).
+# Prints key=value lines; decoded by STORAGE_PY.
+storage_raw() {
+  "$ADB" shell 'd=/sys/block/mmcblk0/device
+    if [ -e $d/life_time ] || [ -e $d/pre_eol_info ]; then
+      echo type=emmc; for k in life_time pre_eol_info name manfid date fwrev; do
+        v=$(cat $d/$k 2>/dev/null) && echo "$k=$v" || echo "$k=DENIED"; done
+    else
+      for h in /sys/devices/platform/soc/*/health_descriptor /sys/bus/platform/drivers/ufshcd/*/health_descriptor; do
+        [ -d "$h" ] || continue; echo type=ufs
+        for k in life_time_estimation_a life_time_estimation_b eol_info; do
+          v=$(cat $h/$k 2>/dev/null) && echo "$k=$v" || echo "$k=DENIED"; done; break; done
+    fi
+    df -k /data 2>/dev/null | tail -1 | awk "{print \"data_df=\" \$2 \" \" \$4}"' 2>/dev/null | tr -d '\r'
+}
+read -r -d '' STORAGE_PY <<'EOF' || true
+import json, sys
+def num(v):
+    try: return int(v, 16) if v.lower().startswith('0x') else int(v)
+    except Exception: return None
+def life_text(v):
+    if v is None: return None
+    if v == 0: return 'not reported'
+    if 1 <= v <= 10: return f'{(v-1)*10}-{v*10} % used'
+    return 'beyond rated life' if v == 11 else 'reserved value'
+def eol_text(v):
+    if v is None: return None
+    return {0: 'not reported', 1: 'normal', 2: 'warning (80 % of spare blocks used)',
+            3: 'urgent (90 % of spare blocks used)'}.get(v, 'reserved value')
+def decode(raw):
+    kv = dict(l.split('=', 1) for l in raw.splitlines() if '=' in l)
+    o = {'source': 'adb', 'type': kv.get('type', 'unknown')}
+    denied = [k for k, v in kv.items() if v == 'DENIED']
+    if kv.get('type') == 'emmc':
+        p = kv.get('life_time', '').split()
+        a, b = (num(p[0]), num(p[1])) if len(p) >= 2 else (None, None)
+        e = num(kv.get('pre_eol_info', ''))
+        for k in ('name', 'manfid', 'date', 'fwrev'):
+            if kv.get(k) and kv[k] != 'DENIED': o[k] = kv[k]
+    else:
+        a, b, e = (num(kv.get('life_time_estimation_a', '')), num(kv.get('life_time_estimation_b', '')),
+                   num(kv.get('eol_info', '')))
+    o['readable'] = a is not None or b is not None or e is not None
+    if o['readable']:
+        o.update({'life_a': a, 'life_a_text': life_text(a), 'life_b': b, 'life_b_text': life_text(b),
+                  'pre_eol': e, 'pre_eol_text': eol_text(e)})
+        worst = max(a or 0, b or 0)
+        o['verdict'] = ('FAIL' if (e or 0) >= 3 or worst >= 10 else 'WARN' if e == 2 or worst >= 8
+                        else 'UNKNOWN' if worst == 0 and not e else 'OK')
+    elif denied:
+        o['note'] = 'wear registers not readable: run adb root first'
+    if kv.get('data_df'):
+        t, fr = kv['data_df'].split()[:2]
+        o['data_total_mb'], o['data_free_mb'] = int(t) // 1024, int(fr) // 1024
+    return o
+def line(o):
+    s = f"storage ({o.get('source')}): {o.get('type')}"
+    if o.get('data_total_mb'): s += f", data {o['data_free_mb']/1024:.1f} of {o['data_total_mb']/1024:.1f} GB free"
+    if o.get('readable'):
+        s += (f", wear A {o.get('life_a_text')}, B {o.get('life_b_text')}, spare blocks {o.get('pre_eol_text')}"
+              f" -> {o.get('verdict')}")
+    else:
+        s += ', wear: ' + o.get('note', 'not readable')
+    if o.get('name'): s += f"  [{o['name']} fw {o.get('fwrev', '-')} date {o.get('date', '-')}]"
+    return s
+EOF
+
 case "${1:-}" in
-  ""|-h|--help) sed -n '2,21p' "$0"; exit 0;;
+  ""|-h|--help) sed -n '2,23p' "$0"; exit 0;;
   summary) summary "$2"; exit 0;;
   compare) compare "$2" "$3"; exit 0;;
+  storage) "$ADB" get-state >/dev/null
+           storage_raw | python3 -I -c "$STORAGE_PY
+o = decode(sys.stdin.read()); print(line(o)); print(json.dumps(o, indent=1))"; exit 0;;
 esac
 
 LABEL="$1"; shift
@@ -361,6 +439,18 @@ if m and int(m.group(1)):
 d['hwc'] = h
 json.dump(d, open(sys.argv[1], 'w'), indent=1)
 PYEOF
+fi
+# storage health through adb: replaces the app's view when the wear registers are readable here
+STRAW="$(storage_raw || true)"
+if [ -n "$STRAW" ]; then
+  python3 -I -c "$STORAGE_PY
+d = json.load(open(sys.argv[1])); o = decode(sys.argv[2])
+if o.get('readable') or not (d.get('storage') or {}).get('readable'):
+    app = d.get('storage') or {}
+    for k in ('data_total_mb', 'data_free_mb'):
+        if k not in o and k in app: o[k] = app[k]
+    d['storage'] = o
+json.dump(d, open(sys.argv[1], 'w'), indent=1)" "$TMP" "$STRAW" || true
 fi
 mv "$TMP" "$OUT"
 echo "saved $OUT"

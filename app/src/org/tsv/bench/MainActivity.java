@@ -307,7 +307,8 @@ public class MainActivity extends Activity {
         return Build.DISPLAY + "\nAndroid " + Build.VERSION.RELEASE + " (SDK " + Build.VERSION.SDK_INT
                 + ")  " + (d != null ? String.format(Locale.US, "%.1f Hz", d.getRefreshRate()) : "")
                 + "\nwarm-up " + warmupMs / 1000 + " s, measure " + durationMs / 1000 + " s per scene"
-                + (overlay ? ", overlay on" : "");
+                + (overlay ? ", overlay on" : "")
+                + "\n" + StorageHealth.summary(StorageHealth.collect());
     }
 
     private void updateSceneButton(String id) {
@@ -703,6 +704,7 @@ public class MainActivity extends Activity {
             b.put("sdk", Build.VERSION.SDK_INT);
             b.put("incremental", Build.VERSION.INCREMENTAL);
             root.put("build", b);
+            root.put("storage", StorageHealth.collect());
             Display d = getDisplay();
             if (d != null) Stats.put(root, "refresh_hz", d.getRefreshRate());
             root.put("density_dpi", getResources().getDisplayMetrics().densityDpi);
