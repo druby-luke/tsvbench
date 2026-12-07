@@ -1,12 +1,10 @@
 package org.tsv.bench;
 
-import android.animation.ValueAnimator;
 import android.graphics.Color;
 import android.graphics.drawable.GradientDrawable;
 import android.view.Gravity;
 import android.view.View;
 import android.view.ViewGroup;
-import android.view.animation.AccelerateDecelerateInterpolator;
 import android.widget.FrameLayout;
 import android.widget.LinearLayout;
 import android.widget.TextView;
@@ -16,21 +14,23 @@ import java.util.List;
 import java.util.Locale;
 
 /**
- * Scene 4: typical app motion. Screen A is a 5x8 grid of 40 elevated cards, each running a
- * staggered infinite ValueAnimator on scale, alpha and elevation (shadows). Every 3 s the
+ * Scene 4: typical app motion. Screen A is a 5x8 grid of 40 elevated cards, each pulsing
+ * (staggered) in scale, alpha and elevation (shadows). Every 3 s the
  * scene cross-fades (400 ms) between screen A and a detail screen B. Screen B has a
  * time-driven highlight sliding over its rows and a progress bar, so the window has new
  * content on every vsync in both phases (a static screen would produce no frames, which
  * would look like missed vsyncs).
+ * All motion is a function of scene time (onTick), not ValueAnimator/ViewPropertyAnimator, so the
+ * scene does the same work when the system animator duration scale is 0 (animations off).
  */
 public class AnimSceneActivity extends SceneActivity {
     private static final int COLS = 5, ROWS = 8;
     private static final float SWITCH_S = 3f;
     private static final long FADE_MS = 400;
 
-    private final List<ValueAnimator> animators = new ArrayList<>();
+    private final List<View> cards = new ArrayList<>();
+    private static final float PULSE_S = 0.9f, STAGGER_S = 0.06f;
     private View screenA, screenB, highlight, progress;
-    private int shownPhase;
 
     @Override
     protected View createContent() {
@@ -57,22 +57,7 @@ public class AnimSceneActivity extends SceneActivity {
                 LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0, -1, 1f);
                 lp.setMargins(dp(6), dp(6), dp(6), dp(6));
                 row.addView(card, lp);
-                ValueAnimator a = ValueAnimator.ofFloat(0f, 1f);
-                a.setDuration(900);
-                a.setStartDelay(idx * 60L);
-                a.setRepeatCount(ValueAnimator.INFINITE);
-                a.setRepeatMode(ValueAnimator.REVERSE);
-                a.setInterpolator(new AccelerateDecelerateInterpolator());
-                final float e0 = dp(2), e1 = dp(16);
-                a.addUpdateListener(an -> {
-                    float v = (float) an.getAnimatedValue();
-                    float s = 1f - 0.12f * v;
-                    card.setScaleX(s);
-                    card.setScaleY(s);
-                    card.setAlpha(1f - 0.4f * v);
-                    card.setElevation(e0 + (e1 - e0) * v);
-                });
-                animators.add(a);
+                cards.add(card);
                 idx++;
             }
             grid.addView(row, new LinearLayout.LayoutParams(-1, 0, 1f));
@@ -140,27 +125,41 @@ public class AnimSceneActivity extends SceneActivity {
 
     @Override
     protected void onTick(float t) {
-        if (animators.isEmpty()) return;
+        if (cards.isEmpty()) return;
         int h = screenB.getHeight();
         if (h > 0) {
             highlight.setTranslationY(dp(110) + (h - dp(200)) * tri(t, 2.4f));
             progress.setScaleX((t % 1.5f) / 1.5f);
         }
-        if (!animators.get(0).isStarted()) for (ValueAnimator a : animators) a.start();
-        int phase = (int) (t / SWITCH_S) % 2;
-        if (phase != shownPhase) {
-            shownPhase = phase;
-            View in = phase == 1 ? screenB : screenA;
-            View out = phase == 1 ? screenA : screenB;
-            in.setTranslationY(dp(40));
-            in.animate().alpha(1f).translationY(0f).setDuration(FADE_MS).start();
-            out.animate().alpha(0f).setDuration(FADE_MS).start();
+        // Cards: staggered pulse, up and back over 2 * PULSE_S, accelerate-decelerate shape.
+        float e0 = dp(2), e1 = dp(16);
+        for (int i = 0; i < cards.size(); i++) {
+            float tt = t - i * STAGGER_S, v = 0f;
+            if (tt > 0) {
+                float p = (tt % (2 * PULSE_S)) / PULSE_S;
+                float x = p <= 1f ? p : 2f - p;
+                v = (float) (1 - Math.cos(Math.PI * x)) / 2f;
+            }
+            View card = cards.get(i);
+            float s = 1f - 0.12f * v;
+            card.setScaleX(s);
+            card.setScaleY(s);
+            card.setAlpha(1f - 0.4f * v);
+            card.setElevation(e0 + (e1 - e0) * v);
         }
+        // Cross-fade between screen A and B every SWITCH_S, FADE_MS long.
+        int phase = (int) (t / SWITCH_S) % 2;
+        View in = phase == 1 ? screenB : screenA;
+        View out = phase == 1 ? screenA : screenB;
+        float f = t < SWITCH_S ? 1f : Math.min(1f, (t % SWITCH_S) * 1000f / FADE_MS);
+        in.setAlpha(f);
+        in.setTranslationY(dp(40) * (1f - f));
+        out.setAlpha(1f - f);
+        out.setTranslationY(0f);
     }
 
     @Override
     protected void onDestroy() {
-        for (ValueAnimator a : animators) a.cancel();
         super.onDestroy();
     }
 }
