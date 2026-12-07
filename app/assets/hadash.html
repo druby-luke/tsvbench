@@ -1,0 +1,458 @@
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>TsvBench heavy home dashboard</title>
+<!--
+  A deliberately heavy smart-home dashboard, written for TsvBench (original code, fake seeded data, no
+  network). It mixes what makes real kiosk dashboards expensive: custom elements with shadow DOM and
+  adopted style sheets, many inline SVG icons, live state updates every 250 ms, SVG history graphs and a
+  canvas chart redrawn every second, gauges with transitions, an energy-flow diagram with moving dots, a
+  floor plan with drop-shadow glows, a "camera" canvas plus a JPEG snapshot swapped every 2 s, a log that
+  gets a new row every second, a fixed background image, and (glass=1) translucent cards with
+  backdrop-filter blur. Query: scroll=<px/s> (0 = static view), glass=0|1.
+-->
+<style>
+  :root { --fg:#e8eaed; --dim:#9aa0a6; --acc:#4fc3f7; --on:#ffca28; --warn:#ef5350; --ok:#66bb6a;
+          --card:rgba(30,34,40,0.92); --r:16px; }
+  html.glass { --card:rgba(30,34,40,0.55); }
+  * { box-sizing:border-box; }
+  html, body { margin:0; color:var(--fg); font-family:sans-serif; }
+  body { background:#0d1117 fixed;
+    background-image: radial-gradient(circle at 20% 10%, #1e3a5f 0, transparent 45%),
+                      radial-gradient(circle at 80% 60%, #3b1e5f 0, transparent 40%),
+                      radial-gradient(circle at 30% 90%, #1e5f4a 0, transparent 40%),
+                      linear-gradient(160deg, #0d1117, #161b22);
+    background-attachment: fixed; }
+  header { position:sticky; top:0; z-index:10; padding:10px 14px 8px; background:rgba(13,17,23,0.7);
+    backdrop-filter: blur(12px); border-bottom:1px solid rgba(255,255,255,0.08); }
+  .top { display:flex; justify-content:space-between; align-items:baseline; }
+  #clock { font-size:44px; font-variant-numeric:tabular-nums; letter-spacing:1px; }
+  #date { color:var(--dim); }
+  .chips { display:flex; gap:8px; overflow:hidden; margin-top:8px; }
+  .cols { display:flex; gap:12px; padding:12px; align-items:flex-start; }
+  .col { flex:1; display:flex; flex-direction:column; gap:12px; min-width:0; }
+  footer { padding:40px 14px; color:var(--dim); }
+</style>
+</head>
+<body>
+<header>
+  <div class="top"><div id="clock">00:00:00</div><div id="date">-</div></div>
+  <div class="chips" id="chips"></div>
+</header>
+<div class="cols"><div class="col" id="c0"></div><div class="col" id="c1"></div></div>
+<footer>TsvBench heavy home dashboard (fake data, no network).</footer>
+<script>
+(function () {
+  'use strict';
+  var Q = new URLSearchParams(location.search);
+  var SCROLL = Q.has('scroll') ? +Q.get('scroll') : 300;
+  if (Q.get('glass') !== '0') document.documentElement.classList.add('glass');
+
+  // Seeded PRNG: the same sequence of states on every run.
+  var seed = 0x5eed1234;
+  function rnd() {
+    seed |= 0; seed = seed + 0x6D2B79F5 | 0;
+    var t = Math.imul(seed ^ seed >>> 15, 1 | seed);
+    t = t + Math.imul(t ^ t >>> 7, 61 | t) ^ t;
+    return ((t ^ t >>> 14) >>> 0) / 4294967296;
+  }
+  function pick(a) { return a[Math.floor(rnd() * a.length)]; }
+
+  // Own icon set: simple geometric paths on a 24x24 grid.
+  var ICON = {
+    bulb: 'M12 2a7 7 0 0 0-4 12.7V18h8v-3.3A7 7 0 0 0 12 2zM9 20h6v2H9z',
+    fan: 'M12 11a1 1 0 1 1 0 2 1 1 0 0 1 0-2zM12 2c3 0 4 3 2 6l-2 3-2-3C8 5 9 2 12 2zM22 12c0 3-3 4-6 2l-3-2 3-2c3-2 6-1 6 2zM12 22c-3 0-4-3-2-6l2-3 2 3c2 3 1 6-2 6zM2 12c0-3 3-4 6-2l3 2-3 2c-3 2-6 1-6-2z',
+    temp: 'M10 3a2 2 0 0 1 4 0v10a4 4 0 1 1-4 0zM11 6v8h2V6z',
+    drop: 'M12 2l6 9a6 6 0 1 1-12 0z',
+    bolt: 'M13 2L4 14h6l-1 8 9-12h-6z',
+    sun: 'M12 7a5 5 0 1 1 0 10 5 5 0 0 1 0-10zM11 0h2v4h-2zM11 20h2v4h-2zM0 11h4v2H0zM20 11h4v2h-4z',
+    cloud: 'M6 19a5 5 0 0 1-.5-10A7 7 0 0 1 19 9a5 5 0 0 1 0 10z',
+    plug: 'M7 2h2v5h6V2h2v5h1v5a6 6 0 0 1-5 6v4h-2v-4a6 6 0 0 1-5-6V7h1z',
+    door: 'M5 2h14v20H5zM7 4v16h10V4zM14 11h2v2h-2z',
+    lock: 'M6 10V7a6 6 0 0 1 12 0v3h1v12H5V10zM8 10h8V7a4 4 0 0 0-8 0z',
+    car: 'M5 11l2-6h10l2 6h1v7h-3v2h-2v-2H9v2H7v-2H4v-7zM7.5 13a1.5 1.5 0 1 0 0 3 1.5 1.5 0 0 0 0-3zM16.5 13a1.5 1.5 0 1 0 0 3 1.5 1.5 0 0 0 0-3z',
+    batt: 'M8 2h8v2h2v18H6V4h2zM8 6v14h8V6z',
+    home: 'M12 3l9 8h-3v10h-5v-6h-2v6H6V11H3z',
+    wifi: 'M12 18a2 2 0 1 1 0 4 2 2 0 0 1 0-4zM2 9a14 14 0 0 1 20 0l-2 2a11 11 0 0 0-16 0zM6 13a8 8 0 0 1 12 0l-2 2a5 5 0 0 0-8 0z',
+    play: 'M7 4l13 8-13 8z',
+    bell: 'M12 2a6 6 0 0 1 6 6v6l2 3H4l2-3V8a6 6 0 0 1 6-6zM10 19h4a2 2 0 0 1-4 0z'
+  };
+  function svg(name, cls) {
+    return '<svg class="' + (cls || 'i') + '" viewBox="0 0 24 24"><path d="' + ICON[name] + '"/></svg>';
+  }
+
+  // Shared card style, adopted by every shadow root (as component libraries do).
+  var CARD_CSS = ':host{display:block;background:var(--card);border-radius:var(--r);padding:12px;' +
+    'box-shadow:0 6px 18px rgba(0,0,0,.35);border:1px solid rgba(255,255,255,.06);overflow:hidden;position:relative}' +
+    ':host-context(html.glass){backdrop-filter:blur(14px) saturate(140%)}' +
+    'h3{margin:0 0 8px;font-size:14px;font-weight:normal;color:var(--dim)}' +
+    '.i{width:24px;height:24px;fill:currentColor}' +
+    '.row{display:flex;align-items:center;gap:10px}.sp{flex:1}.v{font-variant-numeric:tabular-nums}' +
+    '.badge{width:40px;height:40px;border-radius:50%;display:flex;align-items:center;justify-content:center;' +
+    'background:rgba(255,255,255,.08);color:var(--dim);transition:background-color .4s,color .4s,box-shadow .4s}' +
+    '.on .badge{background:rgba(255,202,40,.22);color:var(--on);box-shadow:0 0 14px rgba(255,202,40,.45)}' +
+    '.spin{animation:spin 1.4s linear infinite}@keyframes spin{to{transform:rotate(360deg)}}' +
+    '.pulse{animation:pulse 1.6s ease-in-out infinite}@keyframes pulse{50%{opacity:.4;transform:scale(.92)}}';
+  var sheet = null;
+  try { sheet = new CSSStyleSheet(); sheet.replaceSync(CARD_CSS); } catch (e) { sheet = null; }
+  function shadow(el, extraCss, html) {
+    var r = el.attachShadow({ mode: 'open' });
+    if (sheet) r.adoptedStyleSheets = [sheet];
+    r.innerHTML = (sheet ? '' : '<style>' + CARD_CSS + '</style>') +
+      (extraCss ? '<style>' + extraCss + '</style>' : '') + html;
+    return r;
+  }
+
+  // Entity store and subscribers (a fake push connection updates it).
+  var states = {}, subs = {};
+  function sub(id, fn) { (subs[id] = subs[id] || []).push(fn); }
+  function set(id, v) {
+    states[id] = v;
+    var l = subs[id];
+    if (l) for (var i = 0; i < l.length; i++) l[i](v);
+  }
+  var ROOMS = ['Living', 'Kitchen', 'Hall', 'Bedroom', 'Office', 'Garage', 'Garden', 'Bath', 'Attic', 'Kids'];
+
+  // ---- Cards ----
+  function tileGrid(title, n, prefix) {
+    var el = document.createElement('div');
+    var html = '<h3>' + title + '</h3><div class="g">';
+    for (var i = 0; i < n; i++) {
+      html += '<div class="t" id="t' + i + '"><div class="badge">' + svg(i % 5 === 4 ? 'fan' : 'bulb') +
+        '</div><div><div>' + ROOMS[i % ROOMS.length] + '</div><div class="s v">off</div></div></div>';
+    }
+    var r = shadow(el, '.g{display:grid;grid-template-columns:1fr 1fr;gap:8px}' +
+      '.t{display:flex;gap:8px;align-items:center;padding:6px;border-radius:12px;background:rgba(255,255,255,.04);' +
+      'transition:background-color .4s}.t.on{background:rgba(255,202,40,.10)}.s{font-size:12px;color:var(--dim)}', html + '</div>');
+    for (var j = 0; j < n; j++) (function (j) {
+      var t = r.getElementById('t' + j), s = t.querySelector('.s'), ic = t.querySelector('svg');
+      sub(prefix + j, function (v) {
+        t.classList.toggle('on', v > 0);
+        s.textContent = v > 0 ? v + ' %' : 'off';
+        if (j % 5 === 4) ic.classList.toggle('spin', v > 0);
+      });
+    })(j);
+    return el;
+  }
+
+  function gauge(title, id, min, max, unit) {
+    var el = document.createElement('div');
+    var C = 2 * Math.PI * 42 * 0.75;
+    var r = shadow(el, 'svg.g{width:100%;height:120px}.bg{stroke:rgba(255,255,255,.1)}' +
+      '.fg{stroke:var(--acc);transition:stroke-dashoffset .8s ease,stroke .8s}.n{font-size:20px;fill:var(--fg)}',
+      '<h3>' + title + '</h3><svg class="g" viewBox="0 0 100 90"><g transform="rotate(135 50 50)">' +
+      '<circle class="bg" cx="50" cy="50" r="42" fill="none" stroke-width="9" stroke-dasharray="' + C + ' 999"/>' +
+      '<circle class="fg" cx="50" cy="50" r="42" fill="none" stroke-width="9" stroke-linecap="round" ' +
+      'stroke-dasharray="' + C + ' 999" stroke-dashoffset="' + C + '"/></g>' +
+      '<text class="n v" x="50" y="56" text-anchor="middle">-</text></svg>');
+    var fg = r.querySelector('.fg'), tx = r.querySelector('.n');
+    sub(id, function (v) {
+      var f = Math.max(0, Math.min(1, (v - min) / (max - min)));
+      fg.style.strokeDashoffset = C * (1 - f);
+      fg.style.stroke = f > 0.8 ? 'var(--warn)' : f > 0.5 ? 'var(--on)' : 'var(--acc)';
+      tx.textContent = v.toFixed(1) + unit;
+    });
+    return el;
+  }
+
+  function history(title, id, color) {
+    var el = document.createElement('div');
+    var N = 120, pts = [];
+    var w0 = 50;
+    for (var i = 0; i < N; i++) { w0 = Math.max(5, Math.min(95, w0 + (rnd() - 0.5) * 16)); pts.push(w0); }
+    var r = shadow(el, 'svg{width:100%;height:110px}.ln{fill:none;stroke-width:1.6;stroke-linejoin:round}' +
+      '.ar{opacity:.18}.gr{stroke:rgba(255,255,255,.07)}',
+      '<div class="row"><h3>' + title + '</h3><span class="sp"></span><span class="v cur">-</span></div>' +
+      '<svg viewBox="0 0 240 100" preserveAspectRatio="none">' +
+      '<path class="gr" d="M0 25H240M0 50H240M0 75H240"/>' +
+      '<path class="ar" fill="' + color + '"/><path class="ln" stroke="' + color + '"/></svg>');
+    var ln = r.querySelector('.ln'), ar = r.querySelector('.ar'), cur = r.querySelector('.cur');
+    sub(id, function (v) {
+      pts.shift(); pts.push(v);
+      var d = '';
+      for (var i = 0; i < N; i++) d += (i ? 'L' : 'M') + (i * 240 / (N - 1)).toFixed(1) + ' ' + (100 - pts[i]).toFixed(1);
+      ln.setAttribute('d', d);
+      ar.setAttribute('d', d + 'L240 100L0 100Z');
+      cur.textContent = v.toFixed(1);
+    });
+    return el;
+  }
+
+  function barChart(title, id) {
+    var el = document.createElement('div');
+    var r = shadow(el, 'canvas{width:100%;height:140px;display:block}', '<h3>' + title + '</h3><canvas width="360" height="140"></canvas>');
+    var cv = r.querySelector('canvas'), cx = cv.getContext('2d'), bars = [];
+    for (var i = 0; i < 48; i++) bars.push(20 + 60 * rnd());
+    sub(id, function (v) {
+      bars.shift(); bars.push(v);
+      cx.clearRect(0, 0, 360, 140);
+      for (var i = 0; i < bars.length; i++) {
+        var h = bars[i] * 1.2, g = cx.createLinearGradient(0, 140 - h, 0, 140);
+        g.addColorStop(0, '#4fc3f7'); g.addColorStop(1, '#1565c0');
+        cx.fillStyle = g; cx.fillRect(i * 7.5 + 1, 140 - h, 6, h);
+      }
+      cx.strokeStyle = '#ffca28'; cx.beginPath();
+      for (var j = 0; j < bars.length; j++) cx[j ? 'lineTo' : 'moveTo'](j * 7.5 + 4, 140 - bars[j] * 0.9);
+      cx.stroke();
+    });
+    return el;
+  }
+
+  function energyFlow() {
+    var el = document.createElement('div');
+    var nodes = { solar: [120, 22, 'sun', '#ffca28'], grid: [22, 100, 'bolt', '#90a4ae'],
+                  home: [218, 100, 'home', '#4fc3f7'], batt: [120, 178, 'batt', '#66bb6a'] };
+    var paths = [['solar', 'home'], ['grid', 'home'], ['solar', 'batt'], ['batt', 'home'], ['solar', 'grid']];
+    var s = '<h3>Energy flow</h3><svg viewBox="0 0 240 216" style="width:100%;height:236px">';
+    paths.forEach(function (p, k) {
+      var a = nodes[p[0]], b = nodes[p[1]];
+      var d = 'M' + a[0] + ' ' + a[1] + 'Q120 100 ' + b[0] + ' ' + b[1];
+      s += '<path id="p' + k + '" d="' + d + '" fill="none" stroke="rgba(255,255,255,.15)" stroke-width="2"/>';
+      for (var m = 0; m < 3; m++) s += '<circle r="3" fill="' + a[3] + '"><animateMotion dur="' + (2 + k * 0.4) +
+        's" begin="-' + m * 0.7 + 's" repeatCount="indefinite"><mpath href="#p' + k + '"/></animateMotion></circle>';
+    });
+    Object.keys(nodes).forEach(function (k) {
+      var n = nodes[k];
+      s += '<g transform="translate(' + (n[0] - 18) + ' ' + (n[1] - 18) + ')"><circle cx="18" cy="18" r="18" fill="rgba(0,0,0,.4)" stroke="' +
+        n[3] + '" stroke-width="2"/><g transform="translate(6 6)" fill="' + n[3] + '"><path d="' + ICON[n[2]] + '"/></g>' +
+        '<text x="18" y="50" text-anchor="middle" font-size="10" fill="#e8eaed" id="e_' + k + '">-</text></g>';
+    });
+    var r = shadow(el, '', s + '</svg>');
+    Object.keys(nodes).forEach(function (k) {
+      var t = r.getElementById('e_' + k);
+      sub('pw_' + k, function (v) { t.textContent = (v / 1000).toFixed(2) + ' kW'; });
+    });
+    return el;
+  }
+
+  function floorPlan() {
+    var el = document.createElement('div');
+    var s = '<h3>Floor plan</h3><svg viewBox="0 0 300 200" style="width:100%;height:230px">';
+    var rooms = [[5, 5, 120, 90], [130, 5, 165, 90], [5, 100, 90, 95], [100, 100, 100, 95], [205, 100, 90, 95]];
+    rooms.forEach(function (q) {
+      s += '<rect x="' + q[0] + '" y="' + q[1] + '" width="' + q[2] + '" height="' + q[3] +
+        '" rx="4" fill="rgba(255,255,255,.04)" stroke="rgba(255,255,255,.25)"/>';
+    });
+    for (var i = 0; i < 24; i++) {
+      var x = 20 + (i % 8) * 36, y = 25 + Math.floor(i / 8) * 65;
+      s += '<g class="L" id="L' + i + '" transform="translate(' + (x - 8) + ' ' + (y - 8) + ') scale(.66)">' +
+        '<path d="' + ICON[i % 6 === 5 ? 'fan' : 'bulb'] + '"/></g>';
+    }
+    var r = shadow(el, '.L{fill:#5f6368;transition:fill .5s,filter .5s}.L.on{fill:#ffca28;' +
+      'filter:drop-shadow(0 0 4px #ffca28) drop-shadow(0 0 10px rgba(255,202,40,.6))}' +
+      '.L.spin{transform-box:fill-box;transform-origin:center}', s + '</svg>');
+    for (var j = 0; j < 24; j++) (function (j) {
+      var g = r.getElementById('L' + j);
+      sub('fp' + j, function (v) { g.classList.toggle('on', v > 0); });
+    })(j);
+    return el;
+  }
+
+  function camera() {
+    var el = document.createElement('div');
+    var r = shadow(el, 'canvas,img{width:100%;border-radius:10px;display:block}.tag{position:absolute;right:20px;top:42px;' +
+      'background:var(--warn);color:#fff;font-size:11px;padding:2px 6px;border-radius:6px}',
+      '<h3>Camera (live) and snapshot</h3><span class="tag pulse">LIVE</span><canvas width="320" height="180"></canvas>' +
+      '<div style="height:8px"></div><img alt="">');
+    var cv = r.querySelector('canvas'), cx = cv.getContext('2d'), img = r.querySelector('img'), f = 0;
+    var noise = cx.createImageData(320, 180);
+    for (var i = 0; i < noise.data.length; i += 4) {
+      var g = 40 + 50 * rnd(); noise.data[i] = g; noise.data[i + 1] = g * 1.05; noise.data[i + 2] = g * 1.1; noise.data[i + 3] = 255;
+    }
+    function draw() {
+      f++;
+      cx.putImageData(noise, (f * 3) % 20 - 10, 0);
+      cx.fillStyle = 'rgba(255,255,255,.85)';
+      for (var k = 0; k < 4; k++) {
+        var x = (f * (2 + k) + k * 80) % 360 - 20;
+        cx.beginPath(); cx.arc(x, 60 + k * 25, 10 + k * 2, 0, 7); cx.fill();
+      }
+      cx.font = '12px sans-serif'; cx.fillText('cam1 ' + f, 8, 172);
+    }
+    setInterval(draw, 66);
+    setInterval(function () { img.src = cv.toDataURL('image/jpeg', 0.8); }, 2000);
+    draw();
+    return el;
+  }
+
+  function media() {
+    var el = document.createElement('div');
+    var r = shadow(el, '.art{position:absolute;inset:-20px;background:conic-gradient(from 30deg,#7b1fa2,#1976d2,#00897b,#f57c00,#7b1fa2);' +
+      'filter:blur(24px);opacity:.45;animation:spin 30s linear infinite}.c{position:relative}' +
+      '.bar{height:6px;border-radius:3px;background:rgba(255,255,255,.15);overflow:hidden;margin-top:10px}' +
+      '.bar i{display:block;height:100%;background:var(--fg);width:0;transition:width 1s linear}',
+      '<div class="art"></div><div class="c"><h3>Living room speaker</h3><div class="row">' + svg('play') +
+      '<div><div class="ti">-</div><div class="ar" style="color:var(--dim);font-size:12px">-</div></div></div>' +
+      '<div class="bar"><i></i></div></div>');
+    var ti = r.querySelector('.ti'), ar = r.querySelector('.ar'), bar = r.querySelector('.bar i');
+    sub('media', function (v) {
+      ti.textContent = 'Track ' + (Math.floor(v / 100) + 1); ar.textContent = 'Artist ' + (Math.floor(v / 100) % 7 + 1);
+      bar.style.width = (v % 100) + '%';
+    });
+    return el;
+  }
+
+  function weather() {
+    var el = document.createElement('div');
+    var days = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri'], fc = '';
+    days.forEach(function (d, i) {
+      fc += '<div class="d"><div>' + d + '</div>' + svg(i % 2 ? 'cloud' : 'sun') + '<div class="v hi' + i + '">-</div></div>';
+    });
+    var r = shadow(el, '.big{width:72px;height:72px;fill:var(--on)}.rays{animation:spin 12s linear infinite;transform-origin:36px 36px}' +
+      '.cl{fill:#cfd8dc;animation:drift 6s ease-in-out infinite alternate}@keyframes drift{to{transform:translateX(18px)}}' +
+      '.f{display:flex;justify-content:space-between;margin-top:10px}.d{text-align:center;font-size:12px;color:var(--dim)}' +
+      '.t{font-size:36px}',
+      '<h3>Weather</h3><div class="row"><svg class="big" viewBox="0 0 72 72"><g class="rays"><path transform="scale(3)" d="' +
+      ICON.sun + '"/></g><g class="cl"><path transform="translate(14 26) scale(2)" d="' + ICON.cloud + '"/></g></svg>' +
+      '<div><div class="t v">-</div><div style="color:var(--dim)" class="cond">-</div></div></div><div class="f">' + fc + '</div>');
+    var t = r.querySelector('.t'), c = r.querySelector('.cond');
+    sub('outside', function (v) { t.textContent = v.toFixed(1) + '°'; c.textContent = v > 12 ? 'Partly cloudy' : 'Overcast'; });
+    days.forEach(function (d, i) { var h = r.querySelector('.hi' + i); h.textContent = (8 + i * 1.5).toFixed(0) + '°'; });
+    return el;
+  }
+
+  function glance(title, base) {
+    var el = document.createElement('div');
+    var icons = ['temp', 'drop', 'plug', 'door', 'lock', 'wifi', 'car', 'bell'], html = '<h3>' + title + '</h3><div class="g">';
+    for (var i = 0; i < 8; i++) html += '<div class="e">' + svg(icons[i]) + '<div class="n">' + ROOMS[(i + base) % 10] +
+      '</div><div class="v x' + i + '">-</div></div>';
+    var r = shadow(el, '.g{display:grid;grid-template-columns:repeat(4,1fr);gap:8px;text-align:center}' +
+      '.e{color:var(--dim);font-size:11px}.e .i{color:var(--acc)}.v{color:var(--fg);font-size:13px}', html + '</div>');
+    for (var j = 0; j < 8; j++) (function (j) {
+      var x = r.querySelector('.x' + j);
+      sub('gl' + base + '_' + j, function (v) { x.textContent = v.toFixed(j % 3 ? 0 : 1); });
+    })(j);
+    return el;
+  }
+
+  function logbook() {
+    var el = document.createElement('div');
+    var r = shadow(el, 'ul{list-style:none;margin:0;padding:0;max-height:420px;overflow:hidden}' +
+      'li{display:flex;gap:8px;align-items:center;padding:6px 0;border-bottom:1px solid rgba(255,255,255,.06);' +
+      'animation:in .5s ease}@keyframes in{from{opacity:0;transform:translateX(-12px)}}' +
+      'li .i{width:18px;height:18px;color:var(--acc)}.tm{color:var(--dim);font-size:11px;margin-left:auto}',
+      '<h3>Logbook</h3><ul></ul>');
+    var ul = r.querySelector('ul'), n = 0, icons = Object.keys(ICON);
+    sub('log', function () {
+      n++;
+      var li = document.createElement('li');
+      li.innerHTML = svg(icons[n % icons.length]) + '<span>' + ROOMS[n % 10] + ' ' + pick(['turned on', 'turned off',
+        'opened', 'closed', 'detected motion', 'changed to 21.5']) + '</span><span class="tm">' + n + ' s ago</span>';
+      ul.insertBefore(li, ul.firstChild);
+      while (ul.children.length > 40) ul.removeChild(ul.lastChild);
+    });
+    return el;
+  }
+
+  // ---- Layout ----
+  var chips = document.getElementById('chips');
+  ['home', 'bolt', 'temp', 'drop', 'lock', 'wifi', 'bell', 'car'].forEach(function (k, i) {
+    var c = document.createElement('div');
+    c.style.cssText = 'display:flex;gap:4px;align-items:center;padding:4px 10px;border-radius:16px;background:rgba(255,255,255,.08);' +
+      'font-size:13px;white-space:nowrap' + (i === 6 ? ';animation:chip 1.5s ease-in-out infinite' : '');
+    c.innerHTML = '<svg viewBox="0 0 24 24" style="width:16px;height:16px;fill:#4fc3f7"><path d="' + ICON[k] + '"/></svg><span id="chip' + i + '">-</span>';
+    chips.appendChild(c);
+  });
+  var st = document.createElement('style');
+  st.textContent = '@keyframes chip{50%{background:rgba(239,83,80,.5)}}';
+  document.head.appendChild(st);
+
+  var c0 = document.getElementById('c0'), c1 = document.getElementById('c1');
+  var L = [
+    [weather(), energyFlow()],
+    [tileGrid('Lights downstairs', 10, 'la'), camera()],
+    [gauge('Living temperature', 'g0', 15, 28, '°'), gauge('Humidity', 'g1', 20, 90, '%')],
+    [history('Power (W)', 'h0', '#ffca28'), history('Temperature', 'h1', '#4fc3f7')],
+    [floorPlan(), barChart('Energy today', 'bar')],
+    [glance('Sensors ground floor', 0), glance('Sensors upstairs', 3)],
+    [media(), logbook()],
+    [tileGrid('Lights upstairs', 10, 'lb'), gauge('CO2 office', 'g2', 400, 1600, '')],
+    [history('Solar (W)', 'h2', '#66bb6a'), history('Grid (W)', 'h3', '#ef5350')],
+    [gauge('Battery', 'g3', 0, 100, '%'), tileGrid('Outlets', 8, 'lc')],
+    [history('Humidity bath', 'h4', '#ab47bc'), history('Office CO2', 'h5', '#ff7043')],
+    [glance('Garden', 6), floorPlan()]
+  ];
+  L.forEach(function (p) { c0.appendChild(p[0]); c1.appendChild(p[1]); });
+
+  // ---- Fake push updates: every 250 ms a batch of state changes, like a busy home ----
+  var tick = 0, updCount = 0, updMs = 0, updMax = 0;
+  var lightIds = [];
+  for (var i = 0; i < 10; i++) { lightIds.push('la' + i); lightIds.push('lb' + i); }
+  for (var k = 0; k < 8; k++) lightIds.push('lc' + k);
+  for (var f = 0; f < 24; f++) lightIds.push('fp' + f);
+  var h = [50, 50, 50, 50, 50, 50];
+  function push() {
+    var t0 = performance.now();
+    tick++;
+    for (var n = 0; n < 6; n++) { var id = pick(lightIds); set(id, rnd() < 0.5 ? 0 : Math.round(10 + 90 * rnd())); }
+    for (var g = 0; g < 4; g++) set('g' + g, [15, 20, 400, 0][g] + rnd() * [13, 70, 1200, 100][g]);
+    for (var b = 0; b < 3; b++) set('gl' + b * 3 + '_' + Math.floor(rnd() * 8), rnd() * 100);
+    for (var c = 0; c < 8; c++) document.getElementById('chip' + c).textContent = (rnd() * 100).toFixed(0);
+    if (tick % 4 === 0) {
+      for (var j = 0; j < 6; j++) { h[j] = Math.max(5, Math.min(95, h[j] + (rnd() - 0.5) * 16)); set('h' + j, h[j]); }
+      set('bar', 20 + 60 * rnd());
+      set('log', tick);
+      set('outside', 8 + rnd() * 8);
+      set('media', tick);
+      ['solar', 'grid', 'home', 'batt'].forEach(function (k) { set('pw_' + k, rnd() * 5000); });
+    }
+    var dt = performance.now() - t0;
+    updCount++; updMs += dt; if (dt > updMax) updMax = dt;
+  }
+  for (var w = 0; w < 8; w++) push();
+  setInterval(push, 250);
+
+  var clock = document.getElementById('clock'), date = document.getElementById('date');
+  function two(n) { return (n < 10 ? '0' : '') + n; }
+  setInterval(function () {
+    var d = new Date();
+    clock.textContent = two(d.getHours()) + ':' + two(d.getMinutes()) + ':' + two(d.getSeconds());
+    date.textContent = d.toDateString();
+  }, 1000);
+
+  // Long tasks (main thread blocked > 50 ms), where supported.
+  var longTasks = 0, longMs = 0;
+  try {
+    new PerformanceObserver(function (l) {
+      l.getEntries().forEach(function (e) { longTasks++; longMs += e.duration; });
+    }).observe({ entryTypes: ['longtask'] });
+  } catch (e) {}
+
+  // Scroll: triangle path at SCROLL px/s, a function of time only (0 = static view).
+  var t0 = -1, measuring = false, last = -1, iv = [];
+  function frame(ts) {
+    if (t0 < 0) t0 = ts;
+    if (measuring) { if (last >= 0) iv.push(Math.round((ts - last) * 100) / 100); last = ts; }
+    if (SCROLL > 0) {
+      var max = Math.max(1, document.documentElement.scrollHeight - window.innerHeight);
+      var d = ((ts - t0) / 1000 * SCROLL) % (2 * max);
+      window.scrollTo(0, d < max ? d : 2 * max - d);
+    }
+    requestAnimationFrame(frame);
+  }
+  requestAnimationFrame(frame);
+
+  function countNodes(root) {  // elements including those inside shadow roots
+    var all = root.querySelectorAll('*'), n = all.length;
+    for (var i = 0; i < all.length; i++) if (all[i].shadowRoot) n += countNodes(all[i].shadowRoot);
+    return n;
+  }
+  var u0 = 0, m0 = 0, lt0 = 0, lm0 = 0;
+  window.tsvStart = function () {
+    iv = []; last = -1; measuring = true; u0 = updCount; m0 = updMs; updMax = 0; lt0 = longTasks; lm0 = longMs;
+  };
+  window.tsvStop = function () {
+    measuring = false;
+    var n = updCount - u0;
+    TsvBenchJs.report(JSON.stringify({ iv: iv, extra: {
+      kind: 'hadash', scroll: SCROLL, glass: document.documentElement.classList.contains('glass'),
+      dom_nodes: countNodes(document), updates: n,
+      update_ms_avg: n ? Math.round((updMs - m0) / n * 100) / 100 : 0, update_ms_max: Math.round(updMax * 100) / 100,
+      long_tasks: longTasks - lt0, long_task_ms: Math.round(longMs - lm0) } }));
+  };
+})();
+</script>
+</body>
+</html>
