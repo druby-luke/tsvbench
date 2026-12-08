@@ -40,7 +40,8 @@ content on every vsync, so a vsync without a new frame is a real hitch, not an i
 |----|-------|------------------|
 | `list` | ListView with 500 rows (colored icon, two text lines, a value), scrolled at a constant 2400 px/s, reversing every 4 s | UI thread: binding recycled rows, text layout, measure/layout; HWUI display-list updates |
 | `layers` | Static background bitmap plus 4 semi-transparent moving layers: SurfaceView A (media overlay, redrawn every vsync on its own thread), Views B and C (in the app window), SurfaceView D (on top, static content, moving) | Composition: SurfaceFlinger/HWC with 3+ translucent layers that move every frame; blending; GPU fallback (client composition) when the HWC can't take them |
-| `webgl` | Not part of "Run all": a WebView with a full-screen WebGL canvas (one fragment-shader draw per frame, loop count from the `gl_iters` extra, default 24) under CSS-animated cards and a clock. Reports rAF intervals plus GL frames drawn and WebGL context losses (`page` in the JSON) | GPU load from web content as in a kiosk dashboard; GPU soak tests, where a GPU reset or hang recovery shows up as a lost WebGL context |
+| `webgl` | Not part of "Run all": a WebView with a full-screen WebGL canvas (one fragment-shader draw per frame, light shader: 8 loop iterations, override with the `gl_iters` extra) under CSS-animated cards and a clock. Reports rAF intervals plus GL frames drawn and WebGL context losses (`page` in the JSON) | Web content with a chart or map as in a kiosk dashboard: the GPU keeps headroom, so the result shows the WebView, driver and compositor path |
+| `webgl-heavy` | Not part of "Run all": the `webgl` scene with a heavy shader (24 loop iterations, the `webgl` default before v3.11) | GPU throughput and GPU soak tests, where a GPU reset or hang recovery shows up as a lost WebGL context. Driver or compositor changes hardly move it |
 | `stopgo` | Not part of "Run all": the `layers` stack, but the layers move for 1 s (smoothstep between whole-pixel positions) and then rest for 3 s at whole pixels; SurfaceView A keeps redrawing while resting. Logs `stopgo phase=move\|rest cycle=N elapsed_ms=<elapsedRealtime>` at every phase change | Composition when layers stop: whether a compositor that sends moving layers to the GPU puts them back on hardware planes once they rest, and whether that switch causes a hitch |
 | `tiles` | Not a smoothness scene and not part of "Run all": four still SurfaceView tiles with a per-pixel pattern (r = x, g = y, b = x xor y): a 600x200 buffer shown 600x201 directly above an unscaled tile, a 2x-scaled tile 101 px off the left edge (source crop starts at 50.5), a 600x150 buffer shown 601x150 1 px off the left edge; system bars hidden. Logs `tiles ready` | For a display CRC check (planes vs forced GPU composition): a lost, added or shifted row or column of a scaled or fractionally cropped layer changes the scanned-out frame |
 | `canvas` | One custom View drawing 300 alpha-blended circles, rects and rotated round-rects every frame | HWUI/Skia draw throughput, overdraw, GPU fill rate |
@@ -157,12 +158,14 @@ results. Lines replayed by logcat or stamped by a clock that went backwards are 
 To compare two builds, run them with the same settings and from a similar thermal state.
 Run each one at least twice and treat differences under about 5% as noise.
 
-With `--motion-check` the runner takes two screenshots 0.5 s apart in the middle of each animated
-scene and stores `motion` per scene in the JSON: the share of changed pixels (status and navigation bar
-excluded), the number of colours and a verdict (`OK`, `FROZEN` below 0.2 % change, `BLANK` with three
-colours or fewer). The screenshots are deleted right away; only the numbers are kept. Use it for every
-driver or flag A/B: an app can composite 60 fps while its WebView draws nothing, and the fps column alone
-does not show that. For the WebView scenes the page's own rate (`web rAF`) is what a user sees; the app
+With `--motion-check` the runner takes 8 screenshots (`MOTION_FRAMES`) in the middle of each animated
+scene and stores `motion` per scene in the JSON: the share of changed pixels between the first two
+(0.5 s apart; status and navigation bar excluded), the number of colours, how far the share of near-white
+and pure-black pixels varies between the frames (`flash_pct`, in points) and a verdict (`OK`, `FROZEN`
+below 0.2 % change, `BLANK` with three colours or fewer, `FLASH` when the white or black share varies by
+more than 15 points: some frames draw with missing content). The screenshots are deleted right away; only
+the numbers are kept. Use it for every driver or flag A/B: an app can composite 60 fps while its WebView
+draws nothing or flickers, and the fps column alone does not show that. For the WebView scenes the page's own rate (`web rAF`) is what a user sees; the app
 fps only says how often the app composited.
 
 On devices whose composer is drm_hwcomposer, the runner also records its statistics for exactly the

@@ -47,8 +47,9 @@ final class Bench {
         new Scene("canvas", "Canvas 2D shapes", CanvasSceneActivity.class),
         new Scene("anim", "Animated UI cards", AnimSceneActivity.class),
         new Scene("web", "WebView dashboard", WebSceneActivity.class),
-        // WebGL load in a WebView (shader cost via the gl_iters extra), for GPU soak tests.
-        new Scene("webgl", "WebGL in a WebView", WebGlSceneActivity.class, false),
+        // WebGL in a WebView: light shader (WebView/driver path) and heavy shader (GPU throughput, GPU soaks).
+        new Scene("webgl", "WebGL in a WebView (light shader)", WebGlSceneActivity.class, false),
+        new Scene("webgl-heavy", "WebGL heavy shader (GPU load)", WebGlHeavySceneActivity.class, false),
         // Heavy smart-home dashboard (shadow DOM, SVG, live updates, blur), for driver/OS A/B tests.
         new Scene("hadash", "Heavy home dashboard", HaDashSceneActivity.class, false),
         new Scene("video", "Video decode (H.264)", VideoSceneActivity.class),

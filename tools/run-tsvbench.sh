@@ -14,7 +14,7 @@
 #       --force-auto = switch adaptive brightness on for the test (needs WRITE_SETTINGS).
 #       The memory-pressure scene also runs only when named (--scenes memory); the --mem-*,
 #       --webviews, --web-mb, --baseline, --hold and --release options set its workload.
-#       --gl-iters sets the shader loop count of the webgl scene (named only: --scenes webgl).
+#       --gl-iters sets the shader loop count of the webgl scenes (default: webgl 8, webgl-heavy 24).
 #       --hadash-scroll N / --hadash-glass 0|1 set the hadash scene (named only: --scenes hadash).
 #       --web-css CSS appends a style sheet to the page of the web/webgl scenes (A/B of page features).
 #       --app flutter runs the TsvBench Flutter companion app instead (scenes flist, fcards,
@@ -122,7 +122,8 @@ if rows:
 for s in d.get('scenes', []):
     mo = s.get('motion')
     if mo:
-        print(f"  motion {s.get('scene')}: {mo['changed_pct']} % of the screen changed in 0.5 s, {mo['colours']} colours -> {mo['verdict']}"
+        fl = f", white/black share varies {mo['flash_pct']} points over {mo['frames']} frames" if 'flash_pct' in mo else ''
+        print(f"  motion {s.get('scene')}: {mo['changed_pct']} % of the screen changed in 0.5 s, {mo['colours']} colours{fl} -> {mo['verdict']}"
               + ('' if mo['verdict'] == 'OK' else '   <-- fps of this scene are not trustworthy'))
 for s in d.get('scenes', []):
     e = s.get('extra') or {}
@@ -453,35 +454,54 @@ trap 'kill $LCPID 2>/dev/null || true; rm -f "$TMP"' EXIT
   --es runid "$RUNID" "${AMARGS[@]}" >/dev/null
 
 MOTF="$OUTDIR/.$LABEL.motion.txt"; : > "$MOTF"; MPIDS=(); MSEEN=","
-# --motion-check: two raw screencaps 0.5 s apart in the middle of each animated scene; the share of changed
-# pixels (status and navigation bars excluded) and the number of colours tell a live scene from a frozen or
-# blank one (an app can report 60 fps while its WebView draws nothing). Captures are deleted right away.
+# --motion-check: in the middle of each animated scene, MOTION_FRAMES raw screencaps (default 8, as fast as adb
+# delivers them, ~0.2-0.3 s apart). Frames 1 and 2 give the share of changed pixels and the number of colours
+# (status and navigation bars excluded): a frozen or blank scene can still report 60 fps. Every frame also gives
+# its share of near-white and of pure-black pixels: a scene whose white or black share jumps by more than 15
+# points between frames flickers (e.g. a driver drawing some frames with missing content). Captures are deleted.
 motion_capture() {  # scene
-  local sc="$1" a="$OUTDIR/.$LABEL.$1.m1.raw" b="$OUTDIR/.$LABEL.$1.m2.raw"
+  local sc="$1" k fs=()
   sleep $(( WARM + DUR / 2 ))
-  "$ADB" exec-out screencap > "$a" 2>/dev/null; sleep 0.5; "$ADB" exec-out screencap > "$b" 2>/dev/null
-  python3 -I - "$a" "$b" "$sc" >> "$MOTF" 2>/dev/null <<'PYEOF' || true
+  for k in $(seq "${MOTION_FRAMES:-8}"); do
+    fs+=("$OUTDIR/.$LABEL.$sc.m$k.raw"); "$ADB" exec-out screencap > "${fs[-1]}" 2>/dev/null
+    [ "$k" = 1 ] && sleep 0.5
+  done
+  python3 -I - "$sc" "${fs[@]}" >> "$MOTF" 2>/dev/null <<'PYEOF' || true
 import struct, sys
-a = open(sys.argv[1], 'rb').read(); b = open(sys.argv[2], 'rb').read()
-w, h = struct.unpack('<II', a[:8]); hdr = len(a) - w * h * 4
-if hdr not in (12, 16) or len(b) != len(a): sys.exit(0)
-y0, y1 = int(h * 0.03), int(h * 0.94); changed = n = 0; cols = set()
+sc, files = sys.argv[1], sys.argv[2:]
+fr = [open(f, 'rb').read() for f in files]
+a = fr[0]; w, h = struct.unpack('<II', a[:8]); hdr = len(a) - w * h * 4
+if hdr not in (12, 16): sys.exit(0)
+fr = [f for f in fr if len(f) == len(a)]
+if len(fr) < 2: sys.exit(0)
+b = fr[1]; y0, y1 = int(h * 0.03), int(h * 0.94); changed = n = 0; cols = set()
 for y in range(y0, y1, 2):
     row = hdr + y * w * 4
     for x in range(0, w, 2):
         i = row + x * 4; n += 1
         if max(abs(a[i] - b[i]), abs(a[i + 1] - b[i + 1]), abs(a[i + 2] - b[i + 2])) > 8: changed += 1
         if (x % 16 == 0) and (y % 16 == 0): cols.add(a[i:i + 3])
-print(sys.argv[3], round(100 * changed / n, 2), len(cols))
+whites, blacks = [], []
+for f in fr:
+    wn = bn = m = 0
+    for y in range(y0, y1, 4):
+        row = hdr + y * w * 4
+        for x in range(0, w, 4):
+            i = row + x * 4; m += 1; r, g, bl = f[i], f[i + 1], f[i + 2]
+            if r > 245 and g > 245 and bl > 245: wn += 1
+            elif r < 6 and g < 6 and bl < 6: bn += 1
+    whites.append(100 * wn / m); blacks.append(100 * bn / m)
+flash = max(max(whites) - min(whites), max(blacks) - min(blacks))
+print(sc, round(100 * changed / n, 2), len(cols), round(flash, 1), len(fr))
 PYEOF
-  rm -f "$a" "$b"
+  rm -f "${fs[@]}"
 }
 echo "running $LABEL (run $RUNID, timeout ${TIMEOUT}s), log: $LOG"
 DEV=""; STARTED=0
 for ((i = 0; i < TIMEOUT; i++)); do
   if [ "$STARTED" = 0 ] && grep -qF "AUTORUN label=$LABEL run=$RUNID " "$LOG" 2>/dev/null; then STARTED=1; fi
   if [ "$MOTION" = 1 ]; then
-    for sc in $(grep -F "START label=$LABEL run=$RUNID scene=" "$LOG" 2>/dev/null | sed 's/.* scene=\([a-z]*\).*/\1/' | tr -d '\r'); do
+    for sc in $(grep -F "START label=$LABEL run=$RUNID scene=" "$LOG" 2>/dev/null | sed 's/.* scene=\([a-z-]*\).*/\1/' | tr -d '\r'); do
       case "$MSEEN" in *",$sc,"*) continue;; esac; MSEEN="$MSEEN$sc,"
       case "$sc" in tiles|brightness|compute|memory|speedometer) continue;; esac
       motion_capture "$sc" & MPIDS+=($!)
@@ -496,7 +516,7 @@ for ((i = 0; i < TIMEOUT; i++)); do
     break
   fi
   LAST="$({ grep -F "RESULT label=$LABEL run=$RUNID " "$LOG" 2>/dev/null || true; } | tail -1 \
-    | sed 's/.* scene=\([a-z]*\).*/\1/')"
+    | sed 's/.* scene=\([a-z-]*\).*/\1/')"
   if [ -n "$LAST" ] && [ "$LAST" != "${SHOWN:-}" ]; then printf '  done: %s' "$LAST"; SHOWN=$LAST; fi
   sleep 1
 done
@@ -520,10 +540,13 @@ import json, sys
 d = json.load(open(sys.argv[1])); m = {}
 for ln in open(sys.argv[2]):
     p = ln.split()
-    if len(p) == 3: m[p[0]] = {'changed_pct': float(p[1]), 'colours': int(p[2])}
+    if len(p) >= 3: m[p[0]] = {'changed_pct': float(p[1]), 'colours': int(p[2])}
+    if len(p) >= 5: m[p[0]].update({'flash_pct': float(p[3]), 'frames': int(p[4])})
 for s in d.get('scenes', []):
     if s.get('scene') in m:
-        x = m[s['scene']]; x['verdict'] = 'BLANK' if x['colours'] <= 3 else ('FROZEN' if x['changed_pct'] < 0.2 else 'OK')
+        x = m[s['scene']]
+        x['verdict'] = ('BLANK' if x['colours'] <= 3 else 'FROZEN' if x['changed_pct'] < 0.2
+                        else 'FLASH' if x.get('flash_pct', 0) > 15 else 'OK')
         s['motion'] = x
 json.dump(d, open(sys.argv[1], 'w'), indent=1)
 PYEOF
