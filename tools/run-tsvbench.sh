@@ -100,7 +100,7 @@ def is_bright(s):
 def is_mem(s):
     return (s.get('extra') or {}).get('kind') == 'memory'
 def is_compute(s):
-    return (s.get('extra') or {}).get('kind') == 'compute'
+    return (s.get('extra') or {}).get('kind') in ('compute', 'speedometer')
 rows = []
 for s in d.get('scenes', []):
     if is_bright(s) or is_compute(s): continue
@@ -119,6 +119,11 @@ if rows:
     print("  video fps* = decoded frames shown per second (the scene's own UI frames are not counted there).")
     if ver(d) < 2:
         print("  (v1 file: jank%, interval and cpu are not available; '-' shown)")
+for s in d.get('scenes', []):
+    mo = s.get('motion')
+    if mo:
+        print(f"  motion {s.get('scene')}: {mo['changed_pct']} % of the screen changed in 0.5 s, {mo['colours']} colours -> {mo['verdict']}"
+              + ('' if mo['verdict'] == 'OK' else '   <-- fps of this scene are not trustworthy'))
 for s in d.get('scenes', []):
     e = s.get('extra') or {}
     if 'raf' in e:
@@ -143,7 +148,15 @@ for s in d.get('scenes', []):
         print(f"  video: {f(e.get('render_fps'))} fps shown, rendered={e.get('rendered')} late-drop={e.get('dropped_late')}"
               f" comp-drop={e.get('dropped_compositor')} long-gaps={e.get('render_long_intervals')}"
               f" src={e.get('source', '-')} enc={e.get('encoder')} dec={e.get('decoder')}")
-    if is_compute(s):
+    if e.get('kind') == 'speedometer':
+        mt = e.get('metrics') or {}
+        suites = '  '.join(f"{k} {f(v)}" for k, v in mt.items() if k not in ('Score', 'Geomean', 'Total'))
+        print(f"  speedometer: score {f(e.get('score'), 2)} +- {f(e.get('delta'), 2)} ({e.get('iterations')} iterations,"
+              f" {'valid' if e.get('valid') else 'NOT valid'}, copy {e.get('version', '?')})"
+              f"{'  ERROR ' + str(e['error']) if e.get('error') else ''}")
+        if suites: print(f"    suite means (ms): {suites}")
+        if e.get('scores'): print(f"    per iteration: {' '.join(str(x) for x in e['scores'])}")
+    elif is_compute(s):
         print(f"  compute: cpu 1T {f(e.get('cpu1_mops'))} Mops/s  cpu {e.get('threads')}T {f(e.get('cpuN_mops'))} Mops/s"
               f"  copy 1T {f(e.get('copy1_mbs'), 0)} MB/s  copy {e.get('threads')}T {f(e.get('copyN_mbs'), 0)} MB/s"
               f"  DRAM latency {f(e.get('latency_ns'))} ns{'  ERROR ' + e['error'] if e.get('error') else ''}")
@@ -340,7 +353,7 @@ esac
 
 LABEL="$1"; shift
 [[ "$LABEL" =~ ^[A-Za-z0-9._-]+$ ]] || { echo "label must be [A-Za-z0-9._-]+" >&2; exit 2; }
-APP=""; AMARGS=(); INSTALL=1; SCENES=""; DUR=15; WARM=2; GUIDED=0
+APP=""; AMARGS=(); INSTALL=1; SCENES=""; DUR=15; WARM=2; GUIDED=0; MOTION=0; SPIT=10
 MEM_BASE=10; MEM_HOLD=30; MEM_REL=10
 while [ $# -gt 0 ]; do
   case "$1" in
@@ -367,6 +380,8 @@ while [ $# -gt 0 ]; do
     --hold) MEM_HOLD="$2"; AMARGS+=(--ei hold_s "$2"); shift 2;;
     --release) MEM_REL="$2"; AMARGS+=(--ei release_s "$2"); shift 2;;
     --no-install) INSTALL=0; shift;;
+    --motion-check) MOTION=1; shift;;
+    --sp-iterations) AMARGS+=(--ei sp_iterations "$2"); SPIT="$2"; shift 2;;
     --app) [ "$2" = flutter ] || { echo "unknown app $2" >&2; exit 2; }; APP=flutter; PKG=org.tsv.bench.flutter; shift 2;;
     --renderer) AMARGS+=(--es renderer "$2"); shift 2;;
     --webview-mode) AMARGS+=(--es webview_mode "$2"); shift 2;;
@@ -387,7 +402,8 @@ NSC=6; [ "$APP" = flutter ] && NSC=4; [ -n "$SCENES" ] && NSC=$(awk -F, '{print 
 # The guided brightness test takes about 1 min regardless of --duration.
 # The memory scene: settle + baseline + ramp (at most 120 s) + hold + release.
 MEM=0; [[ ",$SCENES," == *",memory,"* ]] && MEM=1
-TIMEOUT="${TIMEOUT:-$(( NSC * (DUR + WARM + 15) + 90 + GUIDED * 120 + MEM * (MEM_BASE + 120 + MEM_HOLD + MEM_REL + 30) ))}"
+SPM=0; [[ ",$SCENES," == *",speedometer,"* ]] && SPM=1   # Speedometer: up to ~3 min per iteration
+TIMEOUT="${TIMEOUT:-$(( NSC * (DUR + WARM + 15) + 90 + GUIDED * 120 + MEM * (MEM_BASE + 120 + MEM_HOLD + MEM_REL + 30) + SPM * (SPIT * 180 + 120) ))}"
 RUNID="$(date +%Y%m%d%H%M%S)-$$-$RANDOM"
 
 mkdir -p "$OUTDIR"
@@ -399,6 +415,30 @@ TMP="$(mktemp "$OUTDIR/.$LABEL.XXXXXX.json")"
 if [ "$INSTALL" = 1 ]; then
   [ -n "$APK" ] && [ -f "$APK" ] || { echo "APK not found: ${APK:-none} (set APK=/path/to/TsvBench.apk or use --no-install)" >&2; exit 1; }
   "$ADB" install -r "$APK"
+fi
+# Speedometer (BSD-2-Clause, github.com/WebKit/Speedometer) is not in the APK: a pinned copy is built once on
+# this host (git, ~150 MB, cache in ~/.cache/tsvbench) and pushed into the app's own files dir (~100 MB).
+SP_COMMIT="${SP_COMMIT:-693a8c6a91731e5d7fddc80c95b565365672cf7d}"
+if [ "$SPM" = 1 ]; then
+  SPC="${XDG_CACHE_HOME:-$HOME/.cache}/tsvbench/speedometer-$SP_COMMIT-p2"
+  if [ ! -f "$SPC.tar" ]; then
+    echo "fetching Speedometer $SP_COMMIT (once)"
+    rm -rf "$SPC"; mkdir -p "$SPC"
+    git -C "$SPC" init -q && git -C "$SPC" fetch -q --depth 1 https://github.com/WebKit/Speedometer.git "$SP_COMMIT" \
+      && git -C "$SPC" checkout -q FETCH_HEAD || { echo "could not fetch Speedometer $SP_COMMIT" >&2; exit 1; }
+    printf 'Speedometer %s (%s, tsvbench package 2)\n' "$(git -C "$SPC" log -1 --format='%h %cs')" "github.com/WebKit/Speedometer" > "$SPC/VERSION.txt"
+    # suites-experimental: only its top-level modules (the configurator imports suites.mjs), not the 47 MB of suites
+    tar -C "$SPC" -cf "$SPC.tar.part" index.html LICENSE VERSION.txt resources suites \
+      $(cd "$SPC" && find suites-experimental -maxdepth 1 -type f) && mv "$SPC.tar.part" "$SPC.tar"
+    rm -rf "$SPC"
+  fi
+  SPD="/sdcard/Android/data/$PKG/files/speedometer"
+  if [ "$("$ADB" shell "cat $SPD/VERSION.txt 2>/dev/null" | tr -d '\r')" != "$(tar -xOf "$SPC.tar" VERSION.txt)" ]; then
+    echo "pushing Speedometer to the device (once per version)"
+    "$ADB" push "$SPC.tar" /data/local/tmp/tsvbench-sp.tar >/dev/null
+    "$ADB" shell "rm -rf $SPD; mkdir -p $SPD && tar -xf /data/local/tmp/tsvbench-sp.tar -C $SPD; rm -f /data/local/tmp/tsvbench-sp.tar" \
+      || { echo "could not unpack Speedometer on the device" >&2; exit 1; }
+  fi
 fi
 "$ADB" shell am force-stop "$PKG"
 SINCE="$("$ADB" shell "date '+%m-%d %H:%M:%S.000'" | tr -d '\r')"
@@ -412,10 +452,41 @@ trap 'kill $LCPID 2>/dev/null || true; rm -f "$TMP"' EXIT
 "$ADB" shell am start -W -n "$PKG/.MainActivity" --ez autorun true --es label "$LABEL" \
   --es runid "$RUNID" "${AMARGS[@]}" >/dev/null
 
+MOTF="$OUTDIR/.$LABEL.motion.txt"; : > "$MOTF"; MPIDS=(); MSEEN=","
+# --motion-check: two raw screencaps 0.5 s apart in the middle of each animated scene; the share of changed
+# pixels (status and navigation bars excluded) and the number of colours tell a live scene from a frozen or
+# blank one (an app can report 60 fps while its WebView draws nothing). Captures are deleted right away.
+motion_capture() {  # scene
+  local sc="$1" a="$OUTDIR/.$LABEL.$1.m1.raw" b="$OUTDIR/.$LABEL.$1.m2.raw"
+  sleep $(( WARM + DUR / 2 ))
+  "$ADB" exec-out screencap > "$a" 2>/dev/null; sleep 0.5; "$ADB" exec-out screencap > "$b" 2>/dev/null
+  python3 -I - "$a" "$b" "$sc" >> "$MOTF" 2>/dev/null <<'PYEOF' || true
+import struct, sys
+a = open(sys.argv[1], 'rb').read(); b = open(sys.argv[2], 'rb').read()
+w, h = struct.unpack('<II', a[:8]); hdr = len(a) - w * h * 4
+if hdr not in (12, 16) or len(b) != len(a): sys.exit(0)
+y0, y1 = int(h * 0.03), int(h * 0.94); changed = n = 0; cols = set()
+for y in range(y0, y1, 2):
+    row = hdr + y * w * 4
+    for x in range(0, w, 2):
+        i = row + x * 4; n += 1
+        if max(abs(a[i] - b[i]), abs(a[i + 1] - b[i + 1]), abs(a[i + 2] - b[i + 2])) > 8: changed += 1
+        if (x % 16 == 0) and (y % 16 == 0): cols.add(a[i:i + 3])
+print(sys.argv[3], round(100 * changed / n, 2), len(cols))
+PYEOF
+  rm -f "$a" "$b"
+}
 echo "running $LABEL (run $RUNID, timeout ${TIMEOUT}s), log: $LOG"
 DEV=""; STARTED=0
 for ((i = 0; i < TIMEOUT; i++)); do
   if [ "$STARTED" = 0 ] && grep -qF "AUTORUN label=$LABEL run=$RUNID " "$LOG" 2>/dev/null; then STARTED=1; fi
+  if [ "$MOTION" = 1 ]; then
+    for sc in $(grep -F "START label=$LABEL run=$RUNID scene=" "$LOG" 2>/dev/null | sed 's/.* scene=\([a-z]*\).*/\1/' | tr -d '\r'); do
+      case "$MSEEN" in *",$sc,"*) continue;; esac; MSEEN="$MSEEN$sc,"
+      case "$sc" in tiles|brightness|compute|memory|speedometer) continue;; esac
+      motion_capture "$sc" & MPIDS+=($!)
+    done
+  fi
   if [ "$STARTED" = 0 ] && [ "$i" -ge 30 ]; then
     echo "app did not start run $RUNID within 30 s (see $LOG)" >&2; exit 1
   fi
@@ -441,6 +512,22 @@ import json, sys
 d = json.load(open(sys.argv[1]))
 sys.exit(0 if d.get("label") == sys.argv[2] and d.get("run_id") == sys.argv[3] else 3)' "$TMP" "$LABEL" "$RUNID"; then
   echo "pulled file is missing, unreadable or from another run: $DEV (try: adb root, then rerun)" >&2; exit 1
+fi
+if [ "$MOTION" = 1 ]; then
+  for p in "${MPIDS[@]}"; do wait "$p" 2>/dev/null || true; done
+  python3 -I - "$TMP" "$MOTF" <<'PYEOF' || true
+import json, sys
+d = json.load(open(sys.argv[1])); m = {}
+for ln in open(sys.argv[2]):
+    p = ln.split()
+    if len(p) == 3: m[p[0]] = {'changed_pct': float(p[1]), 'colours': int(p[2])}
+for s in d.get('scenes', []):
+    if s.get('scene') in m:
+        x = m[s['scene']]; x['verdict'] = 'BLANK' if x['colours'] <= 3 else ('FROZEN' if x['changed_pct'] < 0.2 else 'OK')
+        s['motion'] = x
+json.dump(d, open(sys.argv[1], 'w'), indent=1)
+PYEOF
+  rm -f "$MOTF"
 fi
 if [ "$APP" = flutter ]; then
   # record what the engine actually did: the backend it picked (Vulkan is tried first and may fall back

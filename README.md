@@ -50,6 +50,7 @@ content on every vsync, so a vsync without a new frame is a real hitch, not an i
 | `video` | 1280x720@30 H.264 clip (3 s) generated in memory before the warm-up, decoded in a loop with the default `video/avc` decoder into a letterboxed SurfaceView, released with presentation timestamps | Decoder throughput, buffer queue to SurfaceFlinger, video-layer scaling (HWC or GPU) |
 | `brightness` | Not a smoothness scene and not part of "Run all": light sensor and adaptive brightness check, see below | Light sensor HAL/driver, the framework's auto-brightness loop |
 | `compute` | Not a smoothness scene and not part of "Run all": five steps of a fifth of the duration each, median of 3 rounds: integer work in a 16 KiB array on 1 thread and on every core (Mops/s), `System.arraycopy` between 32 MiB arrays on 1 thread and 4 MiB arrays per thread on every core (MB/s copied), and dependent random loads through a 32 MiB ring (ns per load). JSON `extra`: `cpu1_mops`, `cpuN_mops`, `copy1_mbs`, `copyN_mbs`, `latency_ns`, `threads` | CPU clock and core scaling, DRAM bandwidth and latency (bus/DDR frequency scaling); compares kernels, clocks and devices with the same code. Numbers include the ART JIT, so compare across Android versions with care |
+| `speedometer` | Not a smoothness scene and not part of "Run all": [Speedometer 3](https://github.com/WebKit/Speedometer) (BrowserBench; BSD-2-Clause, copyright Apple, Google, Mozilla, Microsoft) in a WebView, started automatically with `sp_iterations` iterations (runner `--sp-iterations`, default 10, Speedometer's own default). The app has no network permission and does not ship Speedometer: `run-tsvbench.sh` fetches a pinned commit once (git, cached in `~/.cache/tsvbench`, `SP_COMMIT` to change it) and pushes it into the app's files dir (`/sdcard/Android/data/org.tsv.bench/files/speedometer`, ~100 MB, once per version); the scene serves that copy from a private origin. JSON `extra`: `score`, `delta` (95 % confidence, needs 2+ iterations), `scores` (per iteration), `valid`, `version`, `metrics` (mean ms per suite). Takes several minutes on slow devices | How fast the WebView runs web-app work (JavaScript, DOM, style, layout): the page main-thread cost behind slow dashboards, which the smoothness scenes only show as a low rAF rate. Compare devices and builds; not meant for quick A/B loops |
 | `memory` | Not part of "Run all": baseline, then WebViews + Java heap + bitmaps up to a target, hold, release; an animated canvas runs throughout, see below | Kernel reclaim (kswapd, zram, THP, compaction), lmkd, smoothness under memory pressure |
 
 ## Android versions
@@ -98,6 +99,7 @@ Optional extras:
 | `--es runid ID` | run id stored in the results and log lines | current time in ms |
 | `--es scenes list,layers,canvas,anim,web,video` | which scenes to run, in this order (add `brightness` to include the brightness check) | all six smoothness scenes |
 | `--ei hadash_scroll <px/s>`, `--ei hadash_glass <0 or 1>` (runner: `--hadash-scroll`, `--hadash-glass`) | scroll speed (0 = static) and translucent blurred cards for the `hadash` scene | 300, 1 |
+| `--ei sp_iterations <n>` (runner: `--sp-iterations`) | Speedometer iterations for the `speedometer` scene | 10 |
 | `--es web_css_b64 <base64 CSS>` (runner: `--web-css CSS`) | style sheet appended to the page of the `web` and `webgl` scenes, to A/B page features (for example `*{animation:none!important}`); stored as `extra.web_css` | none |
 | `--ei duration 15` | measured seconds per scene | 15 |
 | `--ei warmup 2` | warm-up seconds per scene (not counted) | 2 |
@@ -135,7 +137,9 @@ tools/run-tsvbench.sh als --scenes brightness --no-install            # passive 
 tools/run-tsvbench.sh als-g --scenes brightness --guided --force-auto # someone follows the steps
 tools/run-tsvbench.sh thp-always --scenes memory --no-install         # memory pressure, defaults
 tools/run-tsvbench.sh oc --scenes compute --duration 20 --no-install   # CPU, memory bandwidth, DRAM latency
+tools/run-tsvbench.sh sp --scenes speedometer --no-install               # Speedometer 3 score (pushes a pinned copy once)
 tools/run-tsvbench.sh thp-madvise --scenes memory --mem-target 400 --webviews 3 --hold 60 --no-install
+tools/run-tsvbench.sh flag-x --scenes hadash,web --no-install --motion-check  # also check that the screen really moves
 tools/run-tsvbench.sh summary results/build-a.json
 tools/run-tsvbench.sh compare results/build-a.json results/build-b.json   # per scene: A, B, B-A, %
 tools/run-tsvbench.sh storage                                         # eMMC/UFS wear + spare blocks (adb root)
@@ -152,6 +156,14 @@ results. Lines replayed by logcat or stamped by a clock that went backwards are 
 
 To compare two builds, run them with the same settings and from a similar thermal state.
 Run each one at least twice and treat differences under about 5% as noise.
+
+With `--motion-check` the runner takes two screenshots 0.5 s apart in the middle of each animated
+scene and stores `motion` per scene in the JSON: the share of changed pixels (status and navigation bar
+excluded), the number of colours and a verdict (`OK`, `FROZEN` below 0.2 % change, `BLANK` with three
+colours or fewer). The screenshots are deleted right away; only the numbers are kept. Use it for every
+driver or flag A/B: an app can composite 60 fps while its WebView draws nothing, and the fps column alone
+does not show that. For the WebView scenes the page's own rate (`web rAF`) is what a user sees; the app
+fps only says how often the app composited.
 
 On devices whose composer is drm_hwcomposer, the runner also records its statistics for exactly the
 run (it resets them with one `dumpsys SurfaceFlinger` before starting the app) as `hwc` in the JSON:

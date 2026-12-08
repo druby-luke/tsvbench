@@ -141,6 +141,7 @@ public class MainActivity extends Activity {
         if (glIters > 0) memArgs.putInt("gl_iters", glIters);
         if (i.hasExtra("hadash_scroll")) memArgs.putInt("hadash_scroll", i.getIntExtra("hadash_scroll", 300));
         if (i.hasExtra("hadash_glass")) memArgs.putInt("hadash_glass", i.getIntExtra("hadash_glass", 1));
+        if (i.hasExtra("sp_iterations")) memArgs.putInt("sp_iterations", i.getIntExtra("sp_iterations", 10));
         // web scenes: extra CSS appended to the page (base64, so any characters survive am start)
         String css = i.getStringExtra("web_css_b64");
         if (css != null && !css.isEmpty()) {
