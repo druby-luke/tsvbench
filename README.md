@@ -144,6 +144,8 @@ tools/run-tsvbench.sh flag-x --scenes hadash,web --no-install --motion-check  # 
 tools/run-tsvbench.sh summary results/build-a.json
 tools/run-tsvbench.sh compare results/build-a.json results/build-b.json   # per scene: A, B, B-A, %
 tools/run-tsvbench.sh storage                                         # eMMC/UFS wear + spare blocks (adb root)
+tools/run-tsvbench.sh b --require-same results/build-a.json           # warn if the conditions differ from run a
+tools/run-tsvbench.sh precheck results/build-a.json results/build-b.json
 ```
 
 Environment variables: `APK` (default: the newest `TsvBench*.apk` in the current
@@ -401,6 +403,29 @@ The `RESULT` line adds `mem_alloc_mb`, `mem_bitmap_mb`, `mem_java_mb`, `mem_web_
 `mem_trims` and `mem_renderer_gone`. `run-tsvbench.sh summary` prints the hold row in the
 table plus a memory block with one line per phase; `compare` adds the memory numbers and
 per-phase jank.
+
+## Run conditions and system samples
+
+Two numbers are only comparable when the runs happened under the same conditions. Every run JSON has
+an `env` block with a `start` and an `end` snapshot taken by the app: SDK, fingerprint, ABIs, WebView
+package and version, GL renderer and version, the three animation scales, screen brightness and auto
+mode, display size, refresh rate, density, uptime, available and total memory, low-memory flag and
+the thermal status (API 29+, else -1). The runner adds `env.ks_running` (whether Kiosk Satellite is
+running, a common wall-panel app).
+
+`precheck <a.json> <b.json>` (or `--require-same <a.json>` on a new run) compares the animation
+scales, brightness, display, density, refresh rate, orientation, WebView major version and
+`ks_running`, and prints a loud warning per difference (exit code 1).
+
+The app cannot read clocks or temperatures on recent Android (SELinux), so the runner samples them
+over adb about once per second while the run lasts (`--no-sampler` switches this off). The raw
+samples land in `sys` (`t` device wall clock in ms, `cpu_khz` per core, `idle_usage` cpuidle entries
+per state summed over the cores, `gpu_hz`, `gpu_busy_pct` where the driver exposes it (the kgsl
+driver of older vendor kernels), `ddr_vote` (kgsl-era `cpubw` devfreq), `mem_avail_kb`, `temp_c` per
+thermal zone, normalised to degrees C). Each scene carries `t_start_ms` / `t_end_ms` and a `sys`
+summary over its span: `cpu_mhz_mean`, `gpu_mhz_mean`, `gpu_busy_pct`, `max_temp_c` (CPU, GPU and
+tsens zones), `mem_avail_min_mb` and `idle_entries_per_s`. Missing nodes are skipped. The summary
+prints one `sys` line per scene and one `env` line.
 
 ## Storage health
 

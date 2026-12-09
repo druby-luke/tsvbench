@@ -3,6 +3,7 @@ package org.tsv.bench;
 import android.animation.ValueAnimator;
 import android.app.Activity;
 import android.os.Build;
+import android.os.PowerManager;
 import android.provider.Settings;
 import android.view.Display;
 import android.view.FrameMetrics;
@@ -23,6 +24,11 @@ final class Compat {
     private Compat() {}
 
     static final int SDK = Build.VERSION.SDK_INT;
+
+    /** PowerManager thermal status (0 none .. 6 shutdown), -1 before API 29. */
+    static int thermalStatus(PowerManager pm) {
+        return SDK >= 29 && pm != null ? Api29.thermal(pm) : -1;
+    }
 
     static Display display(Activity a) {
         return SDK >= 30 ? Api30.display(a) : a.getWindowManager().getDefaultDisplay();
@@ -81,6 +87,8 @@ final class Compat {
     }
 
     private static final class Api29 {
+        static int thermal(PowerManager pm) { return pm.getCurrentThermalStatus(); }
+
         static String terminate(WebView[] webs) {
             WebViewRenderProcess rp = null;
             for (WebView w : webs) {

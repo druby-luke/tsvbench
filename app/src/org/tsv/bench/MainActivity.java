@@ -64,6 +64,8 @@ public class MainActivity extends Activity {
     private final Handler main = new Handler(Looper.getMainLooper());
     private final ArrayDeque<String> queue = new ArrayDeque<>();
     private final List<JSONObject> runResults = new ArrayList<>();
+    private JSONObject envStart;
+    private long sceneStartMs;
     private final Map<String, JSONObject> lastByScene = new HashMap<>();
     private final Map<String, Button> sceneButtons = new HashMap<>();
     private final List<Button> buttons = new ArrayList<>();
@@ -700,6 +702,7 @@ public class MainActivity extends Activity {
         queue.clear();
         queue.addAll(ids);
         runStartMs = System.currentTimeMillis();
+        envStart = Env.snapshot(this);
         for (Button b : buttons) { b.setEnabled(false); b.setAlpha(0.5f); }
         results.removeAllViews();
         runNext();
@@ -713,6 +716,7 @@ public class MainActivity extends Activity {
         }
         Bench.Scene s = Bench.find(current);
         status.setText("Running " + s.title + " ...");
+        sceneStartMs = System.currentTimeMillis();
         Log.i(Bench.TAG, "START label=" + label + " run=" + runId + " scene=" + s.id);
         Intent i = new Intent(this, s.cls);
         i.putExtra(Bench.EXTRA_SCENE, s.id);
@@ -740,6 +744,11 @@ public class MainActivity extends Activity {
                 r.put("error", "no result (scene closed early?)");
             } catch (JSONException ignored) {
             }
+        }
+        try {  // wall-clock span of the scene, to line it up with the runner's system samples
+            r.put("t_start_ms", sceneStartMs);
+            r.put("t_end_ms", System.currentTimeMillis());
+        } catch (JSONException ignored) {
         }
         runResults.add(r);
         lastByScene.put(current, r);
@@ -773,6 +782,10 @@ public class MainActivity extends Activity {
             b.put("incremental", Build.VERSION.INCREMENTAL);
             root.put("build", b);
             root.put("storage", StorageHealth.current(this));
+            JSONObject env = new JSONObject();
+            env.put("start", envStart != null ? envStart : new JSONObject());
+            env.put("end", Env.snapshot(this));
+            root.put("env", env);
             Display d = Compat.display(this);
             if (d != null) Stats.put(root, "refresh_hz", d.getRefreshRate());
             root.put("density_dpi", getResources().getDisplayMetrics().densityDpi);

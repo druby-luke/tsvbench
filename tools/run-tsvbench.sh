@@ -21,6 +21,11 @@
 #       flayers, fweb; renderer and WebView embedding per run), see flutter/README.md.
 #   run-tsvbench.sh summary <file.json>
 #   run-tsvbench.sh compare <a.json> <b.json>
+#   run-tsvbench.sh precheck <a.json> <b.json>   warn when two runs had different conditions (animation scales,
+#                                  brightness, display, refresh, orientation, WebView major, Kiosk Satellite)
+#       Every run samples the system once per second from the host (CPU/GPU clocks, GPU busy where the
+#       driver exposes it, cpuidle entries, temperatures, MemAvailable) into "sys" in the JSON and per scene;
+#       --no-sampler switches that off, --require-same <other.json> runs precheck against an earlier run.
 #   run-tsvbench.sh storage        eMMC/UFS wear estimates and spare-block state of the device (needs adb root
 #                                  for the wear registers; every run also records them in the JSON)
 # Env: ADB (default adb), ANDROID_SERIAL (device select),
@@ -119,6 +124,18 @@ if rows:
     print("  video fps* = decoded frames shown per second (the scene's own UI frames are not counted there).")
     if ver(d) < 2:
         print("  (v1 file: jank%, interval and cpu are not available; '-' shown)")
+for s in d.get('scenes', []):
+    y = s.get('sys')
+    if y and y.get('samples'):
+        print(f"  sys {s.get('scene')}: cpu {f(y.get('cpu_mhz_mean'), 0)} MHz  gpu {f(y.get('gpu_mhz_mean'), 0)} MHz"
+              f"  gpu busy {f(y.get('gpu_busy_pct'))}%  max temp {f(y.get('max_temp_c'))} C"
+              f"  min avail {f(y.get('mem_avail_min_mb'), 0)} MB  idle entries/s {y.get('idle_entries_per_s', '-')}")
+e = (d.get('env') or {}).get('start')
+if e:
+    print(f"  env: WebView {e.get('webview_version', '-')}  GL {e.get('gl_renderer', '-')} / {e.get('gl_version', '-')}"
+          f"  anim {e.get('window_animation_scale')}/{e.get('transition_animation_scale')}/{e.get('animator_duration_scale')}"
+          f"  brightness {e.get('brightness')}{' auto' if e.get('brightness_auto') else ''}"
+          f"  KS {'on' if (d.get('env') or {}).get('ks_running') else 'off'}")
 for s in d.get('scenes', []):
     mo = s.get('motion')
     if mo:
@@ -338,10 +355,97 @@ def line(o):
     return s
 EOF
 
+# System sampler: one line per second, "tsvbench-sys" tag first so it can be killed by name.
+# Paths: mainline msm (devfreq 1c00000.gpu) and the 3.18 kgsl driver of Android 8.1 builds
+# (devfreq 1c00000.qcom,kgsl-3d0, gpubusy, cpubw); interconnect/DDR votes are not sampled (debugfs).
+read -r -d '' SYS_SH <<'EOF' || true
+echo tsvbench-sys t=$(date +%s%3N) cpu=$(cat /sys/devices/system/cpu/cpu[0-9]*/cpufreq/scaling_cur_freq 2>/dev/null | tr '\n' ,) idle=$(for s in /sys/devices/system/cpu/cpu0/cpuidle/state*; do n=${s##*state}; cat /sys/devices/system/cpu/cpu[0-9]*/cpuidle/state$n/usage 2>/dev/null | awk '{t+=$1} END{printf "%d,", t}'; done) gpu=$(cat /sys/class/devfreq/*.gpu/cur_freq /sys/class/devfreq/*kgsl-3d0/cur_freq 2>/dev/null | head -1) gbusy=$(cat /sys/class/kgsl/kgsl-3d0/gpubusy 2>/dev/null | tr -s ' ' ,) ddr=$(cat /sys/class/devfreq/soc:qcom,cpubw/cur_freq 2>/dev/null) mem=$(awk '/MemAvailable/{print $2}' /proc/meminfo) tz=$(for z in /sys/class/thermal/thermal_zone*; do printf '%s:%s,' "$(cat $z/type)" "$(cat $z/temp 2>/dev/null)"; done)
+EOF
+read -r -d '' SYS_PY <<'EOF' || true
+import json, sys
+def temp_c(name, v):
+    # millidegrees on mainline; 3.18 tsens zones report decidegrees, other old zones whole degrees
+    if abs(v) >= 1000: return v / 1000
+    if name.startswith('tsens') and abs(v) >= 100: return v / 10
+    return float(v)
+def parse(path):
+    out = []
+    for ln in open(path, errors='replace'):
+        if not ln.startswith('tsvbench-sys '): continue
+        kv = dict(p.split('=', 1) for p in ln.split()[1:] if '=' in p)
+        try: smp = {'t': int(kv['t'])}
+        except Exception: continue
+        ints = lambda k: [int(x) for x in kv.get(k, '').split(',') if x.strip().lstrip('-').isdigit()]
+        smp['cpu_khz'] = ints('cpu'); smp['idle_usage'] = ints('idle')
+        if kv.get('gpu', '').isdigit(): smp['gpu_hz'] = int(kv['gpu'])
+        gb = ints('gbusy')
+        if len(gb) == 2 and gb[1] > 0: smp['gpu_busy_pct'] = round(100 * gb[0] / gb[1], 1)
+        if kv.get('ddr', '').isdigit(): smp['ddr_vote'] = int(kv['ddr'])
+        if kv.get('mem', '').isdigit(): smp['mem_avail_kb'] = int(kv['mem'])
+        tz = {}
+        for p in kv.get('tz', '').split(','):
+            n, _, v = p.rpartition(':')
+            if n and v.lstrip('-').isdigit(): tz[n] = round(temp_c(n, int(v)), 1)
+        smp['temp_c'] = tz
+        out.append(smp)
+    return out
+def agg(ss, dt_s):
+    a = {'samples': len(ss)}
+    if not ss: return a
+    mean = lambda xs: round(sum(xs) / len(xs), 1) if xs else None
+    a['cpu_mhz_mean'] = mean([sum(s['cpu_khz']) / len(s['cpu_khz']) / 1000 for s in ss if s['cpu_khz']])
+    a['gpu_mhz_mean'] = mean([s['gpu_hz'] / 1e6 for s in ss if 'gpu_hz' in s])
+    a['gpu_busy_pct'] = mean([s['gpu_busy_pct'] for s in ss if 'gpu_busy_pct' in s])
+    hot = [v for s in ss for n, v in s['temp_c'].items() if any(k in n for k in ('cpu', 'gpu', 'tsens'))]
+    a['max_temp_c'] = max(hot) if hot else None
+    mem = [s['mem_avail_kb'] for s in ss if 'mem_avail_kb' in s]
+    a['mem_avail_min_mb'] = min(mem) // 1024 if mem else None
+    i0, i1 = ss[0]['idle_usage'], ss[-1]['idle_usage']
+    if len(i0) == len(i1) and i0 and dt_s > 0:
+        a['idle_entries_per_s'] = [round((b - c) / dt_s) for c, b in zip(i0, i1)]
+    return a
+def merge(jpath, spath, ks):
+    d = json.load(open(jpath)); ss = parse(spath)
+    d['sys'] = ss
+    if ks in ('0', '1'): d.setdefault('env', {})['ks_running'] = ks == '1'
+    for sc in d.get('scenes', []):
+        t0, t1 = sc.get('t_start_ms'), sc.get('t_end_ms')
+        if not t0 or not t1: continue
+        w = [s for s in ss if t0 <= s['t'] <= t1]
+        sc['sys'] = agg(w, (w[-1]['t'] - w[0]['t']) / 1000 if len(w) > 1 else 0)
+    json.dump(d, open(jpath, 'w'), indent=1)
+EOF
+
+# precheck <a.json> <b.json>: are the two runs comparable? Warns when the conditions differ.
+precheck() {
+py "$1" "$2" <<'EOF'
+import json, sys
+a, b = (json.load(open(p)) for p in sys.argv[1:3])
+def env(d): return (d.get('env') or {}).get('start') or {}
+ea, eb = env(a), env(b)
+if not ea or not eb:
+    print("precheck: one of the runs has no env block (TsvBench before 3.12): conditions NOT checked"); sys.exit(1)
+keys = ['window_animation_scale', 'transition_animation_scale', 'animator_duration_scale', 'brightness',
+        'brightness_auto', 'refresh_hz', 'display', 'density_dpi']
+bad = [(k, ea.get(k), eb.get(k)) for k in keys if ea.get(k) != eb.get(k)]
+if a.get('orientation') != b.get('orientation'): bad.append(('orientation', a.get('orientation'), b.get('orientation')))
+wv = lambda e: (e.get('webview_version') or '').split('.')[0]
+if wv(ea) != wv(eb): bad.append(('webview major', wv(ea), wv(eb)))
+ka, kb = (a.get('env') or {}).get('ks_running'), (b.get('env') or {}).get('ks_running')
+if ka is not None and kb is not None and ka != kb: bad.append(('kiosk satellite running', ka, kb))
+if bad:
+    print("!!! precheck: conditions DIFFER between the runs; read the comparison with that in mind:")
+    for k, x, y in bad: print(f"!!!   {k}: {x}  vs  {y}")
+    sys.exit(1)
+print("precheck: same conditions (animation scales, brightness, display, refresh, orientation, WebView major, KS)")
+EOF
+}
+
 case "${1:-}" in
-  ""|-h|--help) sed -n '2,23p' "$0"; exit 0;;
+  ""|-h|--help) sed -n '2,36p' "$0"; exit 0;;
   summary) summary "$2"; exit 0;;
   compare) compare "$2" "$3"; exit 0;;
+  precheck) precheck "$2" "$3"; exit $?;;
   storage) "$ADB" get-state >/dev/null
            SJ="$(storage_raw | python3 -I -c "$STORAGE_PY
 o = decode(sys.stdin.read()); print(json.dumps(o, indent=1))")"
@@ -355,7 +459,7 @@ esac
 LABEL="$1"; shift
 [[ "$LABEL" =~ ^[A-Za-z0-9._-]+$ ]] || { echo "label must be [A-Za-z0-9._-]+" >&2; exit 2; }
 APP=""; AMARGS=(); INSTALL=1; SCENES=""; DUR=15; WARM=2; GUIDED=0; MOTION=0; SPIT=10
-MEM_BASE=10; MEM_HOLD=30; MEM_REL=10
+MEM_BASE=10; MEM_HOLD=30; MEM_REL=10; SAMPLER=1; REQSAME=""
 while [ $# -gt 0 ]; do
   case "$1" in
     --scenes) SCENES="$2"; AMARGS+=(--es scenes "$2"); shift 2;;
@@ -381,6 +485,8 @@ while [ $# -gt 0 ]; do
     --hold) MEM_HOLD="$2"; AMARGS+=(--ei hold_s "$2"); shift 2;;
     --release) MEM_REL="$2"; AMARGS+=(--ei release_s "$2"); shift 2;;
     --no-install) INSTALL=0; shift;;
+    --no-sampler) SAMPLER=0; shift;;
+    --require-same) REQSAME="$2"; shift 2;;
     --motion-check) MOTION=1; shift;;
     --sp-iterations) AMARGS+=(--ei sp_iterations "$2"); SPIT="$2"; shift 2;;
     --app) [ "$2" = flutter ] || { echo "unknown app $2" >&2; exit 2; }; APP=flutter; PKG=org.tsv.bench.flutter; shift 2;;
@@ -450,6 +556,15 @@ trap 'kill $LCPID 2>/dev/null || true; rm -f "$TMP"' EXIT
 # drm_hwcomposer resets its "since last dumpsys request" statistics on every dump: dump once now so
 # the dump after the run covers exactly this run (no-op on devices without drm_hwcomposer)
 "$ADB" shell dumpsys SurfaceFlinger >/dev/null 2>&1 || true
+SYSF="$OUTDIR/.$LABEL.sys.txt"; : > "$SYSF"; SMPID=""
+if [ "$SAMPLER" = 1 ]; then
+  # 1 Hz system sampler on the device (read-only sysfs/procfs, missing nodes are skipped); ends on its own
+  # after the run timeout even if this script dies. Lines are decoded by SYS_PY below.
+  "$ADB" shell "end=\$((\$(date +%s) + $TIMEOUT + 60)); while [ \$(date +%s) -lt \$end ]; do $SYS_SH; sleep 1; done" \
+    > "$SYSF" 2>/dev/null &
+  SMPID=$!
+  trap 'kill $LCPID $SMPID 2>/dev/null || true; rm -f "$TMP"' EXIT
+fi
 "$ADB" shell am start -W -n "$PKG/.MainActivity" --ez autorun true --es label "$LABEL" \
   --es runid "$RUNID" "${AMARGS[@]}" >/dev/null
 
@@ -533,6 +648,14 @@ d = json.load(open(sys.argv[1]))
 sys.exit(0 if d.get("label") == sys.argv[2] and d.get("run_id") == sys.argv[3] else 3)' "$TMP" "$LABEL" "$RUNID"; then
   echo "pulled file is missing, unreadable or from another run: $DEV (try: adb root, then rerun)" >&2; exit 1
 fi
+if [ -n "$SMPID" ]; then
+  kill "$SMPID" 2>/dev/null || true; wait "$SMPID" 2>/dev/null || true
+  "$ADB" shell "pkill -f 'tsvbench-sys' 2>/dev/null" >/dev/null 2>&1 || true
+  KS="$("$ADB" shell 'pidof me.jxl.kiosk_satellite >/dev/null && echo 1 || echo 0' 2>/dev/null | tr -d '\r')"
+  python3 -I -c "$SYS_PY
+merge(sys.argv[1], sys.argv[2], sys.argv[3])" "$TMP" "$SYSF" "$KS" || echo "system samples could not be merged" >&2
+fi
+rm -f "$SYSF"
 if [ "$MOTION" = 1 ]; then
   for p in "${MPIDS[@]}"; do wait "$p" 2>/dev/null || true; done
   python3 -I - "$TMP" "$MOTF" <<'PYEOF' || true
@@ -607,3 +730,5 @@ fi
 mv "$TMP" "$OUT"
 echo "saved $OUT"
 summary "$OUT"
+[ -n "$REQSAME" ] && precheck "$REQSAME" "$OUT"
+exit 0
