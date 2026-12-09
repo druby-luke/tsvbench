@@ -82,7 +82,7 @@ while [ $(( $(date +%s) - START )) -lt "$SECS" ] && [ ! -e "$O/STOP" ]; do
   gw=$(S ip route get 8.8.8.8 | sed -n 's/.* via \([0-9.]*\) .*/\1/p' | head -1)  # route lookup only, nothing is sent there
   loss=$([ -n "$gw" ] && S ping -c 20 -i 0.5 -W 2 "$gw" | sed -n 's/.* \([0-9.]*\)% packet loss.*/\1/p')
   ev="$(scan)"
-  python3 -I - "$O/runs/$LABEL-r$r.json" "$r" "$t0" "$rc" "${loss:-}" "$BASE" "$ev" "$SCENES" "$(S awk '/MemAvailable/{print $2}' /proc/meminfo)" >> "$O/rounds.jsonl" <<'EOF'
+  python3 -I - "$O/runs/$LABEL-r$r.json" "$r" "$t0" "$rc" "${loss:-}" "$BASE" "$ev" "$SCENES" "$(S cat /proc/meminfo | awk '/MemAvailable/{print $2}')" >> "$O/rounds.jsonl" <<'EOF'
 import json, sys
 p, r, t0, rc, loss, base, ev, scenes, mem = sys.argv[1:10]
 kv = lambda s: {k: int(v) for k, v in (x.split('=') for x in s.split())}
@@ -93,13 +93,14 @@ try:
     d = json.load(open(p))
     sc = d.get('scenes', [])
     o['scenes_ok'] = sum(1 for s in sc if not s.get('error'))
-    o['stalls'] = sum(1 for s in sc if (s.get('frame_interval_ms') or {}).get('max', 0) > 500)
+    o['stalls'] = sum(1 for s in sc if ((s.get('frame_interval_ms') or {}).get('max') or 0) > 500)   # compute has no frames
     mins = [s['sys']['mem_avail_min_mb'] for s in sc if (s.get('sys') or {}).get('mem_avail_min_mb') is not None]
     temps = [s['sys']['max_temp_c'] for s in sc if (s.get('sys') or {}).get('max_temp_c') is not None]
     o['mem_avail_min_mb'] = min(mins) if mins else None
     o['max_temp_c'] = max(temps) if temps else None
-except Exception:
+except Exception as e:
     o['scenes_ok'] = 0
+    o['eval_error'] = '%s: %s' % (type(e).__name__, e)   # shows up in the report instead of a silent 0
 print(json.dumps(o))
 EOF
   say "round $r: $(tail -1 "$O/rounds.jsonl" | python3 -I -c 'import json,sys; o=json.load(sys.stdin); print("scenes %s/%s, stalls %s, ping loss %s%%, events %s" % (o["scenes_ok"], o["scenes_planned"], o.get("stalls", "-"), o["ping_loss_pct"], o["counts"]))')"
@@ -132,6 +133,8 @@ for h, rs in sorted(hours.items()):
     print(f"{h + 1:>4} {len(rs):>6} {ok:>4}/{pl:<4} {sum(o.get('stalls', 0) for o in rs):>6} "
           + ' '.join(f'{ev[k]:>11}' for k in kinds)
           + f" {(max(losses) if losses else '-'):>8}% {(min(mem) if mem else '-'):>7}MB {(max(tmp) if tmp else '-'):>7}C")
+errs = sorted({o['eval_error'] for o in rows if o.get('eval_error')})
+for e in errs: print(f"note: a round could not be scored ({e}); its scenes count as failed")
 verdict = 'FAIL: ' + fail if fail else ('PASS' if bad == 0 else f'ISSUES ({bad} failed scenes, runner errors, crashes, ANRs, GPU faults or oopses)')
 print(f"verdict: {verdict}")
 EOF
