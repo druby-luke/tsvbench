@@ -209,6 +209,9 @@ abstract class SceneActivity extends Activity implements Choreographer.FrameCall
         if (!selfTimed()) main.postDelayed(endRunnable, durationMs);
     }
 
+    /** Whether the activity stopping during the measurement marks the result as interrupted. */
+    protected boolean stopInterrupts() { return true; }
+
     /** Ends the measurement now (self-timed scenes, or a user "finish" button). */
     protected final void endMeasureNow() {
         main.removeCallbacks(endRunnable);
@@ -275,7 +278,7 @@ abstract class SceneActivity extends Activity implements Choreographer.FrameCall
     @Override
     protected void onStop() {
         super.onStop();
-        if (!delivered && collector.isMeasuring()) interrupted = true;
+        if (!delivered && collector.isMeasuring() && stopInterrupts()) interrupted = true;
     }
 
     @Override

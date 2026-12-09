@@ -144,6 +144,9 @@ public class MainActivity extends Activity {
         if (i.hasExtra("hadash_scroll")) memArgs.putInt("hadash_scroll", i.getIntExtra("hadash_scroll", 300));
         if (i.hasExtra("hadash_glass")) memArgs.putInt("hadash_glass", i.getIntExtra("hadash_glass", 1));
         if (i.hasExtra("sp_iterations")) memArgs.putInt("sp_iterations", i.getIntExtra("sp_iterations", 10));
+        if (i.hasExtra("wake_ms")) memArgs.putInt("wake_ms", i.getIntExtra("wake_ms", 0));
+        if (i.hasExtra("net_host")) memArgs.putString("net_host", i.getStringExtra("net_host"));
+        if (i.hasExtra("net_port")) memArgs.putInt("net_port", i.getIntExtra("net_port", 0));
         // web scenes: extra CSS appended to the page (base64, so any characters survive am start)
         String css = i.getStringExtra("web_css_b64");
         if (css != null && !css.isEmpty()) {
@@ -667,8 +670,12 @@ public class MainActivity extends Activity {
             File dir = getExternalFilesDir(null);
             File[] fs = dir == null ? null : dir.listFiles((d, n) -> n.startsWith("results-") && n.endsWith(".json"));
             if (fs == null) return;
-            java.util.Arrays.sort(fs, (a, b) -> Long.compare(a.lastModified(), b.lastModified()));
+            // newest first, and stop once every scene has a result (or after 100 files): a device that has run
+            // thousands of tests would otherwise parse them all on every start (seconds on a slow device)
+            java.util.Arrays.sort(fs, (a, b) -> Long.compare(b.lastModified(), a.lastModified()));
+            int read = 0;
             for (File f : fs) {
+                if (read++ >= 100 || lastByScene.size() >= Bench.SCENES.length) break;
                 byte[] buf = new byte[(int) f.length()];
                 try (FileInputStream in = new FileInputStream(f)) {
                     int off = 0;
@@ -684,7 +691,7 @@ public class MainActivity extends Activity {
                 if (arr == null) continue;
                 for (int i = 0; i < arr.length(); i++) {
                     JSONObject r = arr.getJSONObject(i);
-                    lastByScene.put(r.optString("scene"), r);
+                    if (!lastByScene.containsKey(r.optString("scene"))) lastByScene.put(r.optString("scene"), r);
                 }
             }
             for (String id : sceneButtons.keySet()) updateSceneButton(id);

@@ -63,6 +63,19 @@ final class Bench {
         new Scene("compute", "CPU and memory", ComputeSceneActivity.class, false),
         // Not a smoothness scene: Speedometer 3 web-app score (needs a pushed copy, see the README).
         new Scene("speedometer", "Speedometer (web apps)", SpeedometerSceneActivity.class, false),
+        // Responsiveness and voice-satellite hardware (named only). touch: guided, or unattended with the runner's
+        // injected swipes; wake: driven by the runner (screen off / power key); audio: speaker and microphone.
+        new Scene("touch", "Touch rate and latency", TouchSceneActivity.class, false),
+        new Scene("wake", "Wake-up time (runner-driven)", WakeSceneActivity.class, false),
+        new Scene("audio", "Speaker and microphone", AudioSceneActivity.class, false),
+        // Storage speed in the app's files dir (the runner drops the page cache before the reads, root) and the
+        // video codecs: list plus a decode test of the clips the runner pushes (H.264, HEVC, VP8, VP9).
+        new Scene("io", "Storage read/write", IoSceneActivity.class, false),
+        new Scene("codecs", "Video codecs", CodecsSceneActivity.class, false),
+        // Peripherals (named only): sensors, Wi-Fi against a peer on the host (tools/netserver.py), Bluetooth LE scan.
+        new Scene("sensors", "Sensors", SensorsSceneActivity.class, false),
+        new Scene("net", "Wi-Fi and network", NetSceneActivity.class, false),
+        new Scene("ble", "Bluetooth LE scan", BleSceneActivity.class, false),
     };
 
     static Scene find(String id) {

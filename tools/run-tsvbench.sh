@@ -21,11 +21,23 @@
 #       flayers, fweb; renderer and WebView embedding per run), see flutter/README.md.
 #   run-tsvbench.sh summary <file.json>
 #   run-tsvbench.sh compare <a.json> <b.json>
+#   run-tsvbench.sh soak <2h|45m> [label]   reliability soak: scene mix + idle in a loop, hourly table of
+#                                  crashes, ANRs, GPU faults, oopses, LMK kills, Wi-Fi drops, stalls (tools/soak.sh)
+#   run-tsvbench.sh parity <ref-dir> <cand-dir> [--noise <aa-dir>] [--md f] [--csv f]   per metric: ref vs cand
+#                                  over several rounds, noise band and verdict (tools/parity.py)
+#   run-tsvbench.sh launch [repeats] [label]   start times of the same APK: empty activity cold/warm, main cold
 #   run-tsvbench.sh precheck <a.json> <b.json>   warn when two runs had different conditions (animation scales,
 #                                  brightness, display, refresh, orientation, WebView major, Kiosk Satellite)
 #       Every run samples the system once per second from the host (CPU/GPU clocks, GPU busy where the
 #       driver exposes it, cpuidle entries, temperatures, MemAvailable) into "sys" in the JSON and per scene;
 #       --no-sampler switches that off, --require-same <other.json> runs precheck against an earlier run.
+#       Named-only scenes touch (injected swipes unless --guided), wake (--wake-repeats N, default 5,
+#       --wake-wait S screen-off time, default 30) and audio (grants RECORD_AUDIO, pulls the WAVs to
+#       $OUTDIR/<label>-audio/), io (storage speed; drops the page cache before reads, root) and codecs
+#       (codec list + decode test of test clips that ffmpeg on this host makes once and that are pushed once).
+#       sensors (light/proximity/accelerometer rate, latency, noise), net (Wi-Fi against tools/netserver.py on this
+#       host: connect, down/upload, UDP jitter, DNS) and ble (LE scan for --duration s, e.g. 60). Do not run net or ble
+#       on two units at the same time (shared air).
 #   run-tsvbench.sh storage        eMMC/UFS wear estimates and spare-block state of the device (needs adb root
 #                                  for the wear registers; every run also records them in the JSON)
 # Env: ADB (default adb), ANDROID_SERIAL (device select),
@@ -105,7 +117,7 @@ def is_bright(s):
 def is_mem(s):
     return (s.get('extra') or {}).get('kind') == 'memory'
 def is_compute(s):
-    return (s.get('extra') or {}).get('kind') in ('compute', 'speedometer')
+    return (s.get('extra') or {}).get('kind') in ('compute', 'speedometer', 'wake', 'audio', 'io', 'codecs', 'net', 'sensors', 'ble')
 rows = []
 for s in d.get('scenes', []):
     if is_bright(s) or is_compute(s): continue
@@ -124,6 +136,53 @@ if rows:
     print("  video fps* = decoded frames shown per second (the scene's own UI frames are not counted there).")
     if ver(d) < 2:
         print("  (v1 file: jank%, interval and cpu are not available; '-' shown)")
+for s in d.get('scenes', []):
+    e = s.get('extra') or {}
+    if e.get('kind') == 'touch':
+        print(f"  touch{' (injected: lower bound)' if e.get('injected') else ''}: report rate {f(e.get('report_rate_hz'))} Hz"
+              f"  jitter {f(e.get('report_jitter_ms'), 2)} ms  input->draw p50 {f(e.get('input_to_draw_p50_ms'))} p90 {f(e.get('input_to_draw_p90_ms'))} ms"
+              f"  first touch after {e.get('idle_ms', 0) // 1000} s idle {f(e.get('first_touch_after_idle_ms'))} ms")
+    if e.get('kind') == 'io':
+        sw, sr, rr, rw = (e.get(k) or {} for k in ('seq_write', 'seq_read', 'rand_read', 'rand_write'))
+        print(f"  io: seq write {f(sw.get('mb_s'))} MB/s  seq read {f(sr.get('mb_s'))} MB/s  rand read {f(rr.get('iops'), 0)} IOPS"
+              f" (p99 {f(rr.get('p99_us'), 0)} us)  rand write {f(rw.get('iops'), 0)} IOPS (p99 {f(rw.get('p99_us'), 0)} us)"
+              f"  page cache dropped: {e.get('cache_dropped', '-')}{'  ERROR ' + e['error'] if e.get('error') else ''}")
+    if e.get('kind') == 'codecs':
+        cs = e.get('codecs') or []
+        print(f"  codecs: {sum(1 for c in cs if not c.get('encoder'))} decoders ({sum(1 for c in cs if not c.get('encoder') and c.get('hardware'))} hardware),"
+              f" {sum(1 for c in cs if c.get('encoder'))} encoders{'  ' + e['note'] if e.get('note') else ''}")
+        for x in e.get('decode') or []:
+            print(f"    {x.get('clip', '?'):<18} {str(x.get('decoder')):<34} {'hw' if x.get('hardware') else 'sw'}  "
+                  + (('ERROR ' + x['error']) if x.get('error') else f"{f(x.get('fps'))} fps {'realtime' if x.get('realtime') else 'TOO SLOW'}"))
+    if e.get('kind') == 'net':
+        w = e.get('wifi') or {}; u = e.get('udp') or {}; c = e.get('connect') or {}
+        print(f"  net: RSSI {w.get('rssi_dbm', '-')} dBm  link {w.get('link_mbps', '-')} Mbit/s  {w.get('frequency_mhz', '-')} MHz"
+              f"  connect p50 {f(c.get('p50_ms'))} ms  down {e.get('download_mb_s', '-')} MB/s  up {e.get('upload_mb_s', '-')} MB/s"
+              f"  udp rtt p50 {f(u.get('rtt_p50_ms'))} p90 {f(u.get('rtt_p90_ms'))} ms jitter {f(u.get('jitter_ms'), 2)} ms lost {u.get('lost', '-')}/{u.get('sent', '-')}"
+              f"  dns {[round(x['ms']) for x in e.get('dns', [])]} ms{'  ' + e['note'] if e.get('note') else ''}{'  ERROR ' + e['error'] if e.get('error') else ''}")
+    if e.get('kind') == 'sensors':
+        for x in e.get('recorded') or []:
+            print(f"  sensor {x['type'].split('.')[-1]:<14} {x.get('reporting', ''):<10} events {x['events']:>5}  rate {f(x.get('rate_hz'))} Hz (asked {x.get('requested_rate_hz', '-')})"
+                  f"  latency p50 {f(x.get('latency_p50_ms'))} p90 {f(x.get('latency_p90_ms'))} ms  mean {f(x.get('mean'), 2)} stdev {f(x.get('stdev'), 2)}"
+                  + (f"  transitions {x['transitions']}" if 'transitions' in x else ''))
+        print(f"  sensors listed: {len(e.get('list') or [])}")
+    if e.get('kind') == 'ble':
+        print(f"  ble: {e.get('devices', 0)} devices, {f(e.get('results_per_s'))} results/s, RSSI mean {f(e.get('rssi_mean_dbm'))} dBm"
+              f" (p10 {e.get('rssi_p10_dbm', '-')}, p90 {e.get('rssi_p90_dbm', '-')}){'  location on: ' + str(e['location_enabled']) if 'location_enabled' in e else ''}"
+              f"{'  ERROR ' + e['error'] if e.get('error') else ''}")
+    if e.get('kind') == 'wake':
+        print(f"  wake: {e.get('repeats', 0)}x  key->frame p50 {f(e.get('key_to_frame_p50_ms'), 0)} ms {e.get('key_to_frame_ms', [])}"
+              f"  wake->frame p50 {f(e.get('wake_to_frame_p50_ms'), 0)} ms {e.get('wake_to_frame_ms', [])}")
+    if e.get('kind') == 'audio':
+        if e.get('mic_privacy_blocked') or e.get('mic_privacy_dialog'):
+            print("  audio: the microphone is BLOCKED (privacy toggle or hardware mute switch); the system dialog was dismissed")
+        print(f"  audio: muted {e.get('muted')}  other recordings {e.get('other_recordings_active')}  volume {e.get('media_volume')}/{e.get('media_volume_max')}"
+              f"  tone {f(e.get('tone_dbfs'))} dBFS SNR {f(e.get('tone_snr_db'))} dB  round trip warm {f(e.get('roundtrip_warm_ms'), 0)} cold {f(e.get('roundtrip_cold_ms'), 0)} ms"
+              f"  (cold extra {f(e.get('cold_start_extra_ms'), 0)} ms){'  ERROR ' + e['error'] if e.get('error') else ''}")
+        for x in e.get('sources') or []:
+            print(f"    {x['source']:<20} {x['channels']}ch " + ("does not open" if not x.get('opened') else
+                  f"{'ALL ZERO' if x.get('all_zero') else f(x.get('rms_dbfs')) + ' dBFS rms'}  peak {f(x.get('peak_dbfs'))}"
+                  f"  aec/ns/agc {int(bool(x.get('aec_attached')))}{int(bool(x.get('ns_attached')))}{int(bool(x.get('agc_attached')))}"))
 for s in d.get('scenes', []):
     y = s.get('sys')
     if y and y.get('samples'):
@@ -174,7 +233,7 @@ for s in d.get('scenes', []):
               f"{'  ERROR ' + str(e['error']) if e.get('error') else ''}")
         if suites: print(f"    suite means (ms): {suites}")
         if e.get('scores'): print(f"    per iteration: {' '.join(str(x) for x in e['scores'])}")
-    elif is_compute(s):
+    elif e.get('kind') == 'compute':
         print(f"  compute: cpu 1T {f(e.get('cpu1_mops'))} Mops/s  cpu {e.get('threads')}T {f(e.get('cpuN_mops'))} Mops/s"
               f"  copy 1T {f(e.get('copy1_mbs'), 0)} MB/s  copy {e.get('threads')}T {f(e.get('copyN_mbs'), 0)} MB/s"
               f"  DRAM latency {f(e.get('latency_ns'))} ns{'  ERROR ' + e['error'] if e.get('error') else ''}")
@@ -416,6 +475,51 @@ def merge(jpath, spath, ks):
     json.dump(d, open(jpath, 'w'), indent=1)
 EOF
 
+# launch [repeats=10] [label]: start times of the same APK, so two Android releases compare fairly.
+#   empty-cold  EmptyActivity after force-stop and a dropped page cache (root; else force-stop only)
+#   empty-warm  EmptyActivity again while its process is alive (activity finished with BACK)
+#   main-cold   TsvBench's main screen after force-stop
+# am start -W TotalTime (WaitTime when TotalTime is missing); median and p90. JSON to $OUTDIR/<label>.json.
+launch_test() {
+  local n="${1:-10}" label="${2:-launch-$(date +%Y%m%d-%H%M%S)}" kind i t root raw=""
+  "$ADB" get-state >/dev/null
+  root=$([ "$("$ADB" shell id -u | tr -d '\r')" = 0 ] && echo 1 || echo 0)
+  am_t() { "$ADB" shell am start -W "$@" 2>/dev/null | tr -d '\r' | awk '/TotalTime/{t=$2} /WaitTime/{w=$2} END{print (t!=""?t:w)}'; }
+  "$ADB" shell input keyevent KEYCODE_WAKEUP >/dev/null 2>&1 || true
+  for kind in empty-cold empty-warm main-cold; do
+    for ((i = 1; i <= n; i++)); do
+      case $kind in
+        empty-cold) "$ADB" shell am force-stop "$PKG"; [ "$root" = 1 ] && "$ADB" shell 'sync; echo 3 > /proc/sys/vm/drop_caches'
+                    sleep 1; t=$(am_t -n "$PKG/.EmptyActivity");;
+        empty-warm) [ "$i" = 1 ] && { am_t -n "$PKG/.EmptyActivity" >/dev/null; }
+                    "$ADB" shell input keyevent KEYCODE_BACK; sleep 1; t=$(am_t -n "$PKG/.EmptyActivity");;
+        main-cold)  "$ADB" shell am force-stop "$PKG"; sleep 1; t=$(am_t -n "$PKG/.MainActivity");;
+      esac
+      raw="$raw $kind=$t"; sleep 0.5
+    done
+    "$ADB" shell input keyevent KEYCODE_HOME >/dev/null 2>&1 || true
+  done
+  "$ADB" shell am force-stop "$PKG"
+  mkdir -p "$OUTDIR"
+  py "$OUTDIR/$label.json" "$label" "$root" "$raw" "$("$ADB" shell getprop ro.build.version.sdk | tr -d '\r')" <<'EOF'
+import json, sys, time
+path, label, root, raw, sdk = sys.argv[1:6]
+v = {}
+for x in raw.split():
+    k, _, t = x.partition('=')
+    if t.isdigit(): v.setdefault(k, []).append(int(t))
+res = {}
+for k, xs in v.items():
+    s = sorted(xs); res[k] = {'n': len(s), 'p50_ms': s[len(s) // 2], 'p90_ms': s[min(len(s) - 1, int(len(s) * 0.9))], 'runs_ms': xs}
+json.dump({'tool': 'TsvBench-launch', 'label': label, 'time_ms': int(time.time() * 1000), 'sdk': int(sdk) if sdk.isdigit() else None,
+           'page_cache_dropped': root == '1', 'launch': res}, open(path, 'w'), indent=1)
+print(f"launch {label} (sdk {sdk}, page cache {'dropped' if root == '1' else 'NOT dropped (no root)'})")
+for k in ('empty-cold', 'empty-warm', 'main-cold'):
+    if k in res: print(f"  {k:<11} p50 {res[k]['p50_ms']:>5} ms  p90 {res[k]['p90_ms']:>5} ms  ({res[k]['n']} runs)")
+print(f"saved {path}")
+EOF
+}
+
 # precheck <a.json> <b.json>: are the two runs comparable? Warns when the conditions differ.
 precheck() {
 py "$1" "$2" <<'EOF'
@@ -442,10 +546,13 @@ EOF
 }
 
 case "${1:-}" in
-  ""|-h|--help) sed -n '2,36p' "$0"; exit 0;;
+  ""|-h|--help) sed -n '2,48p' "$0"; exit 0;;
   summary) summary "$2"; exit 0;;
   compare) compare "$2" "$3"; exit 0;;
   precheck) precheck "$2" "$3"; exit $?;;
+  launch) shift; launch_test "$@"; exit $?;;
+  soak) shift; exec "$HERE/soak.sh" "$@";;
+  parity) shift; exec python3 -I "$HERE/parity.py" "$@";;
   storage) "$ADB" get-state >/dev/null
            SJ="$(storage_raw | python3 -I -c "$STORAGE_PY
 o = decode(sys.stdin.read()); print(json.dumps(o, indent=1))")"
@@ -459,7 +566,7 @@ esac
 LABEL="$1"; shift
 [[ "$LABEL" =~ ^[A-Za-z0-9._-]+$ ]] || { echo "label must be [A-Za-z0-9._-]+" >&2; exit 2; }
 APP=""; AMARGS=(); INSTALL=1; SCENES=""; DUR=15; WARM=2; GUIDED=0; MOTION=0; SPIT=10
-MEM_BASE=10; MEM_HOLD=30; MEM_REL=10; SAMPLER=1; REQSAME=""
+MEM_BASE=10; MEM_HOLD=30; MEM_REL=10; SAMPLER=1; REQSAME=""; WAKE_N=5; WAKE_WAIT=30
 while [ $# -gt 0 ]; do
   case "$1" in
     --scenes) SCENES="$2"; AMARGS+=(--es scenes "$2"); shift 2;;
@@ -486,6 +593,8 @@ while [ $# -gt 0 ]; do
     --release) MEM_REL="$2"; AMARGS+=(--ei release_s "$2"); shift 2;;
     --no-install) INSTALL=0; shift;;
     --no-sampler) SAMPLER=0; shift;;
+    --wake-repeats) WAKE_N="$2"; shift 2;;
+    --wake-wait) WAKE_WAIT="$2"; shift 2;;
     --require-same) REQSAME="$2"; shift 2;;
     --motion-check) MOTION=1; shift;;
     --sp-iterations) AMARGS+=(--ei sp_iterations "$2"); SPIT="$2"; shift 2;;
@@ -510,7 +619,14 @@ NSC=6; [ "$APP" = flutter ] && NSC=4; [ -n "$SCENES" ] && NSC=$(awk -F, '{print 
 # The memory scene: settle + baseline + ramp (at most 120 s) + hold + release.
 MEM=0; [[ ",$SCENES," == *",memory,"* ]] && MEM=1
 SPM=0; [[ ",$SCENES," == *",speedometer,"* ]] && SPM=1   # Speedometer: up to ~3 min per iteration
-TIMEOUT="${TIMEOUT:-$(( NSC * (DUR + WARM + 15) + 90 + GUIDED * 120 + MEM * (MEM_BASE + 120 + MEM_HOLD + MEM_REL + 30) + SPM * (SPIT * 180 + 120) ))}"
+WAKE=0; [[ ",$SCENES," == *",wake,"* ]] && WAKE=1 && AMARGS+=(--ei wake_ms $(( (WAKE_N * (WAKE_WAIT + 12) + 10) * 1000 )))
+TOUCH=0; [[ ",$SCENES," == *",touch,"* ]] && TOUCH=1     # swipe phase + 10 s idle + up to 20 s for the tap
+AUDIO=0; [[ ",$SCENES," == *",audio,"* ]] && AUDIO=1     # about 40 s plus a permission dialog
+IO=0; [[ ",$SCENES," == *",io,"* ]] && IO=1              # write + 3 steps of up to 20 s + cache drops
+CODECS=0; [[ ",$SCENES," == *",codecs,"* ]] && CODECS=1  # 8 s per clip and decoder
+NET=0; [[ ",$SCENES," == *",net,"* ]] && NET=1           # 3 x (10 s down + 10 s up) + udp 4 s + connects
+BLE=0; [[ ",$SCENES," == *",ble,"* ]] && BLE=1
+TIMEOUT="${TIMEOUT:-$(( NSC * (DUR + WARM + 15) + 90 + GUIDED * 120 + MEM * (MEM_BASE + 120 + MEM_HOLD + MEM_REL + 30) + SPM * (SPIT * 180 + 120) + WAKE * WAKE_N * (WAKE_WAIT + 12) + TOUCH * 40 + AUDIO * 90 + IO * 150 + CODECS * 300 + NET * 90 ))}"
 RUNID="$(date +%Y%m%d%H%M%S)-$$-$RANDOM"
 
 mkdir -p "$OUTDIR"
@@ -523,6 +639,15 @@ if [ "$INSTALL" = 1 ]; then
   [ -n "$APK" ] && [ -f "$APK" ] || { echo "APK not found: ${APK:-none} (set APK=/path/to/TsvBench.apk or use --no-install)" >&2; exit 1; }
   "$ADB" install -r "$APK"
 fi
+# Files pushed under adb root belong to root and carry a generic SELinux label, so the app gets EACCES on them
+# (Android 11+: app storage has the app's own user and MLS categories). Hand them over: owner from the app's
+# files dir, label media_rw_data_file with the app's categories (taken from its private data dir). No-op without root.
+app_own() {
+  "$ADB" shell "[ \$(id -u) = 0 ] || exit 0
+    o=\$(stat -c %u:%g /sdcard/Android/data/$PKG/files 2>/dev/null); [ -n \"\$o\" ] && chown -R \$o $1
+    c=\$(ls -Zd /data/data/$PKG 2>/dev/null | sed -n 's/^[^ ]*:s0\\(:[^ ]*\\) .*/\\1/p')
+    [ -n \"\$c\" ] && chcon -R u:object_r:media_rw_data_file:s0\$c $1" >/dev/null 2>&1 || true
+}
 # Speedometer (BSD-2-Clause, github.com/WebKit/Speedometer) is not in the APK: a pinned copy is built once on
 # this host (git, ~150 MB, cache in ~/.cache/tsvbench) and pushed into the app's own files dir (~100 MB).
 SP_COMMIT="${SP_COMMIT:-693a8c6a91731e5d7fddc80c95b565365672cf7d}"
@@ -546,8 +671,62 @@ if [ "$SPM" = 1 ]; then
     "$ADB" shell "rm -rf $SPD; mkdir -p $SPD && tar -xf /data/local/tmp/tsvbench-sp.tar -C $SPD; rm -f /data/local/tmp/tsvbench-sp.tar" \
       || { echo "could not unpack Speedometer on the device" >&2; exit 1; }
   fi
+  app_own "$SPD"
+fi
+# codecs: royalty-free test patterns (ffmpeg testsrc2), generated once on this host and pushed once per set.
+CLIPS_VER=1
+if [ "$CODECS" = 1 ]; then
+  CC="${XDG_CACHE_HOME:-$HOME/.cache}/tsvbench/clips-v$CLIPS_VER"
+  if [ ! -f "$CC/VERSION.txt" ]; then
+    command -v ffmpeg >/dev/null || { echo "codecs scene: ffmpeg is needed on this host to make the test clips" >&2; exit 1; }
+    echo "generating codec test clips (once)"; mkdir -p "$CC"
+    mk() { ffmpeg -loglevel error -y -f lavfi -i "testsrc2=size=$2:rate=$3" -t 4 -pix_fmt yuv420p "${@:4}" "$CC/$1"; }
+    mk avc-720p30.mp4 1280x720 30 -c:v libx264 -profile:v high -b:v 4M
+    mk avc-1080p30.mp4 1920x1080 30 -c:v libx264 -profile:v high -b:v 8M
+    mk avc-1080p60.mp4 1920x1080 60 -c:v libx264 -profile:v high -b:v 12M
+    mk hevc-1080p30.mp4 1920x1080 30 -c:v libx265 -tag:v hvc1 -b:v 5M -x265-params log-level=error
+    mk vp8-720p30.webm 1280x720 30 -c:v libvpx -b:v 4M
+    mk vp9-720p30.webm 1280x720 30 -c:v libvpx-vp9 -b:v 3M -row-mt 1
+    mk vp9-1080p30.webm 1920x1080 30 -c:v libvpx-vp9 -b:v 5M -row-mt 1
+    echo "tsvbench clips v$CLIPS_VER (ffmpeg testsrc2, 4 s each)" > "$CC/VERSION.txt"
+  fi
+  CD="/sdcard/Android/data/$PKG/files/clips"
+  if [ "$("$ADB" shell "cat $CD/VERSION.txt 2>/dev/null" | tr -d '\r')" != "$(cat "$CC/VERSION.txt")" ]; then
+    "$ADB" shell "rm -rf $CD; mkdir -p $CD" && "$ADB" push "$CC"/*.mp4 "$CC"/*.webm "$CD/" >/dev/null \
+      && "$ADB" push "$CC/VERSION.txt" "$CD/" >/dev/null || { echo "could not push the clips" >&2; exit 1; }
+  fi
+  app_own "$CD"
+fi
+NSPID=""
+if [ "$NET" = 1 ]; then
+  # peer for the net scene on this host: the address the device reaches us on (route lookup, nothing is stored)
+  DEVIP="$("$ADB" shell ip route get 8.8.8.8 2>/dev/null | tr -d '\r' | sed -n 's/.* src \([0-9.]*\).*/\1/p' | head -1)"
+  HOSTIP="$([ -n "$DEVIP" ] && ip route get "$DEVIP" 2>/dev/null | sed -n 's/.* src \([0-9.]*\).*/\1/p' | head -1)"
+  NETPORT=$(( 20000 + RANDOM % 20000 ))
+  # LineageOS can deny network access per app (policy REJECT_ALL, e.g. with restricted networking mode): say so
+  APPUID="$("$ADB" shell dumpsys package "$PKG" 2>/dev/null | tr -d '\r' | sed -n 's/.*userId=\([0-9]*\).*/\1/p' | head -1)"
+  if [ -n "$APPUID" ] && "$ADB" shell dumpsys netpolicy 2>/dev/null | tr -d '\r' | grep -q "UID=$APPUID policy=.*REJECT_ALL"; then
+    echo "!!! net scene: network access is DENIED for $PKG on this device (per-app network policy REJECT_ALL;"
+    echo "!!! LineageOS: App info > Mobile data & Wi-Fi > Network access). The scene can only report Wi-Fi info and DNS."
+  fi
+  # Android 17+: the app needs the local-network permission to reach this host
+  "$ADB" shell pm grant "$PKG" android.permission.ACCESS_LOCAL_NETWORK >/dev/null 2>&1 || true
+  if [ -n "$HOSTIP" ]; then
+    python3 -I "$HERE/netserver.py" "$NETPORT" >/dev/null 2>&1 & NSPID=$!
+    AMARGS+=(--es net_host "$HOSTIP" --ei net_port "$NETPORT"); sleep 1
+  else
+    echo "net scene: could not find this host's address on the device's network: Wi-Fi info and DNS only" >&2
+  fi
+fi
+if [ "$BLE" = 1 ]; then
+  if [ "$("$ADB" shell getprop ro.build.version.sdk | tr -d '\r')" -ge 31 ]; then
+    "$ADB" shell pm grant "$PKG" android.permission.BLUETOOTH_SCAN 2>/dev/null || true
+  else
+    "$ADB" shell pm grant "$PKG" android.permission.ACCESS_FINE_LOCATION 2>/dev/null || true
+  fi
 fi
 "$ADB" shell am force-stop "$PKG"
+[ "$AUDIO" = 1 ] && { "$ADB" shell pm grant "$PKG" android.permission.RECORD_AUDIO 2>/dev/null || echo "could not grant RECORD_AUDIO: answer the dialog on the device"; }
 SINCE="$("$ADB" shell "date '+%m-%d %H:%M:%S.000'" | tr -d '\r')"
 LOGTAGS=(TsvBench:I); [ "$APP" = flutter ] && LOGTAGS+=(flutter:I)
 "$ADB" logcat -v brief -T "$SINCE" -s "${LOGTAGS[@]}" > "$LOG" 2>&1 &
@@ -611,10 +790,67 @@ print(sc, round(100 * changed / n, 2), len(cols), round(flash, 1), len(fr))
 PYEOF
   rm -f "${fs[@]}"
 }
+# Scene drivers: the runner plays the user for touch (unattended) and wake. Both wait for the app's markers.
+wait_log() {  # pattern timeout_s
+  local k; for ((k = 0; k < $2 * 5; k++)); do grep -qF "$1" "$LOG" 2>/dev/null && return 0; sleep 0.2; done; return 1
+}
+touch_driver() {  # injected swipes over the middle of the screen, then one tap after the idle phase
+  local wh w h end
+  wh="$("$ADB" shell wm size | tr -d '\r' | awk -F'[ x]' '/size/{w=$(NF-1); h=$NF} END{print w, h}')"; read -r w h <<<"$wh"
+  wait_log "TOUCH phase=swipe" 60 || return 0
+  end=$(( $(date +%s) + DUR ))
+  while [ "$(date +%s)" -lt "$end" ]; do
+    "$ADB" shell input swipe $((w / 5)) $((h / 3)) $((w * 4 / 5)) $((h * 2 / 3)) 400 >/dev/null 2>&1 || true
+    "$ADB" shell input swipe $((w * 4 / 5)) $((h * 2 / 3)) $((w / 5)) $((h / 3)) 400 >/dev/null 2>&1 || true
+  done
+  wait_log "TOUCH phase=tap-now" 40 && "$ADB" shell input tap $((w / 2)) $((h / 2)) >/dev/null 2>&1 || true
+}
+MICF="$OUTDIR/.$LABEL.mic.txt"; : > "$MICF"
+mic_driver() {  # recent Android shows a "microphone blocked" dialog over the app when the mic privacy toggle or a
+  # hardware mute switch is on; it keeps the run from going on, so dismiss it and note that it appeared
+  while ! grep -qF "RESULT label=$LABEL run=$RUNID scene=audio" "$LOG" 2>/dev/null; do
+    if "$ADB" shell dumpsys activity top 2>/dev/null | grep -q "ACTIVITY com.android.systemui/.sensorprivacy.SensorUseStartedActivity"; then
+      echo privacy-dialog >> "$MICF"; "$ADB" shell input keyevent KEYCODE_BACK >/dev/null 2>&1 || true
+      return 0   # once: a second BACK would cancel the scene itself
+    fi
+    sleep 1
+  done
+}
+IOF="$OUTDIR/.$LABEL.io.txt"; : > "$IOF"
+io_driver() {  # drop the page cache at each of the app's markers (root only); records whether it worked
+  local k=0 n
+  while [ $k -lt 2 ]; do
+    n=$(grep -c "IO drop-caches" "$LOG" 2>/dev/null || true)
+    if [ "${n:-0}" -gt $k ]; then
+      k=$((k + 1))
+      "$ADB" shell 'sync; echo 3 > /proc/sys/vm/drop_caches' >/dev/null 2>&1 && echo dropped >> "$IOF" || echo failed >> "$IOF"
+    fi
+    grep -qF "RESULT label=$LABEL run=$RUNID scene=io" "$LOG" 2>/dev/null && break
+    sleep 0.3
+  done
+}
+WAKEF="$OUTDIR/.$LABEL.wake.txt"; : > "$WAKEF"
+wake_driver() {  # screen off, wait, power key; the device clock time just before the key goes to $WAKEF
+  local k j n0
+  wait_log "WAKE ready" 60 || return 0
+  for ((k = 1; k <= WAKE_N; k++)); do
+    "$ADB" shell input keyevent 26 >/dev/null 2>&1 || true; sleep "$WAKE_WAIT"
+    n0=$(grep -c "WAKE frame" "$LOG" 2>/dev/null || true)
+    "$ADB" shell 'date +%s%3N; input keyevent 26' 2>/dev/null | tr -d '\r' | head -1 >> "$WAKEF" || true
+    for ((j = 0; j < 50; j++)); do [ "$(grep -c "WAKE frame" "$LOG" 2>/dev/null || true)" -gt "${n0:-0}" ] && break; sleep 0.2; done
+    sleep 2
+  done
+}
 echo "running $LABEL (run $RUNID, timeout ${TIMEOUT}s), log: $LOG"
+DSEEN=","
 DEV=""; STARTED=0
 for ((i = 0; i < TIMEOUT; i++)); do
   if [ "$STARTED" = 0 ] && grep -qF "AUTORUN label=$LABEL run=$RUNID " "$LOG" 2>/dev/null; then STARTED=1; fi
+  for sc in $(grep -F "START label=$LABEL run=$RUNID scene=" "$LOG" 2>/dev/null | sed 's/.* scene=\([a-z-]*\).*/\1/' | tr -d '\r'); do
+    case "$DSEEN" in *",$sc,"*) continue;; esac; DSEEN="$DSEEN$sc,"
+    case "$sc" in touch) [ "$GUIDED" = 0 ] && { touch_driver & MPIDS+=($!); };; wake) wake_driver & MPIDS+=($!);;
+                  io) io_driver & MPIDS+=($!);; audio) mic_driver & MPIDS+=($!);; esac
+  done
   if [ "$MOTION" = 1 ]; then
     for sc in $(grep -F "START label=$LABEL run=$RUNID scene=" "$LOG" 2>/dev/null | sed 's/.* scene=\([a-z-]*\).*/\1/' | tr -d '\r'); do
       case "$MSEEN" in *",$sc,"*) continue;; esac; MSEEN="$MSEEN$sc,"
@@ -648,6 +884,7 @@ d = json.load(open(sys.argv[1]))
 sys.exit(0 if d.get("label") == sys.argv[2] and d.get("run_id") == sys.argv[3] else 3)' "$TMP" "$LABEL" "$RUNID"; then
   echo "pulled file is missing, unreadable or from another run: $DEV (try: adb root, then rerun)" >&2; exit 1
 fi
+[ -n "$NSPID" ] && { kill "$NSPID" 2>/dev/null || true; }
 if [ -n "$SMPID" ]; then
   kill "$SMPID" 2>/dev/null || true; wait "$SMPID" 2>/dev/null || true
   "$ADB" shell "pkill -f 'tsvbench-sys' 2>/dev/null" >/dev/null 2>&1 || true
@@ -656,6 +893,61 @@ if [ -n "$SMPID" ]; then
 merge(sys.argv[1], sys.argv[2], sys.argv[3])" "$TMP" "$SYSF" "$KS" || echo "system samples could not be merged" >&2
 fi
 rm -f "$SYSF"
+if [ "$WAKE" = 1 ]; then
+  for p in "${MPIDS[@]}"; do wait "$p" 2>/dev/null || true; done
+  WAKELOG="$("$ADB" logcat -d -v epoch -b system,main 2>/dev/null | grep -F "Waking up from" | tr -d '\r' || true)"
+  python3 -I - "$TMP" "$WAKEF" "$WAKELOG" <<'PYEOF' || echo "wake times could not be merged" >&2
+import json, re, sys
+d = json.load(open(sys.argv[1]))
+keys = [int(x) for x in open(sys.argv[2]).read().split() if x.isdigit()]
+wakes = sorted(int(float(m.group(1)) * 1000) for m in re.finditer(r'^\s*([0-9]+\.[0-9]+)', sys.argv[3], re.M))
+for s in d.get('scenes', []):
+    e = s.get('extra') or {}
+    if e.get('kind') != 'wake': continue
+    frames = e.get('frame_times_ms', [])
+    kf, wf = [], []
+    for k in keys:
+        f = next((x for x in frames if x >= k), None)
+        w = next((x for x in wakes if x >= k - 50), None)
+        if f is None: continue
+        kf.append(f - k)
+        if w is not None and w <= f: wf.append(f - w)
+    med = lambda xs: sorted(xs)[len(xs) // 2] if xs else None
+    e.update({'key_times_ms': keys, 'key_to_frame_ms': kf, 'wake_to_frame_ms': wf,
+              'key_to_frame_p50_ms': med(kf), 'wake_to_frame_p50_ms': med(wf), 'repeats': len(keys)})
+json.dump(d, open(sys.argv[1], 'w'), indent=1)
+PYEOF
+fi
+rm -f "$WAKEF"
+if [ "$IO" = 1 ]; then
+  python3 -I - "$TMP" "$IOF" <<'PYEOF' || true
+import json, sys
+d = json.load(open(sys.argv[1])); r = open(sys.argv[2]).read().split()
+for s in d.get('scenes', []):
+    if (s.get('extra') or {}).get('kind') == 'io':
+        s['extra']['cache_dropped'] = bool(r) and all(x == 'dropped' for x in r)
+json.dump(d, open(sys.argv[1], 'w'), indent=1)
+PYEOF
+fi
+rm -f "$IOF" "$MICF"
+if [ "$AUDIO" = 1 ]; then
+  MICBLOCK="$("$ADB" shell dumpsys sensor_privacy 2>/dev/null | tr -d '\r' | awk '/sensor=1/{m=1} m && /state_type=1/{print "1"; exit}')"
+  python3 -I - "$TMP" "$MICF" "${MICBLOCK:-0}" <<'PYEOF' || true
+import json, sys
+d = json.load(open(sys.argv[1])); dlg = 'privacy-dialog' in open(sys.argv[2]).read()
+for s in d.get('scenes', []):
+    if (s.get('extra') or {}).get('kind') == 'audio':
+        s['extra']['mic_privacy_dialog'] = dlg
+        s['extra']['mic_privacy_blocked'] = sys.argv[3] == '1'
+json.dump(d, open(sys.argv[1], 'w'), indent=1)
+PYEOF
+  for w in $(python3 -I -c 'import json,sys
+for s in json.load(open(sys.argv[1])).get("scenes", []):
+    for x in ((s.get("extra") or {}).get("sources") or []):
+        if x.get("wav"): print(x["wav"])' "$TMP"); do
+    mkdir -p "$OUTDIR/$LABEL-audio"; "$ADB" pull "$w" "$OUTDIR/$LABEL-audio/" >/dev/null 2>&1 || true
+  done
+fi
 if [ "$MOTION" = 1 ]; then
   for p in "${MPIDS[@]}"; do wait "$p" 2>/dev/null || true; done
   python3 -I - "$TMP" "$MOTF" <<'PYEOF' || true

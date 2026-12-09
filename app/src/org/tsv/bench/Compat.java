@@ -25,6 +25,9 @@ final class Compat {
 
     static final int SDK = Build.VERSION.SDK_INT;
 
+    /** MediaCodecInfo.isHardwareAccelerated (API 29). */
+    static boolean codecHardware(android.media.MediaCodecInfo ci) { return Api29.hw(ci); }
+
     /** PowerManager thermal status (0 none .. 6 shutdown), -1 before API 29. */
     static int thermalStatus(PowerManager pm) {
         return SDK >= 29 && pm != null ? Api29.thermal(pm) : -1;
@@ -88,6 +91,8 @@ final class Compat {
 
     private static final class Api29 {
         static int thermal(PowerManager pm) { return pm.getCurrentThermalStatus(); }
+
+        static boolean hw(android.media.MediaCodecInfo ci) { return ci.isHardwareAccelerated(); }
 
         static String terminate(WebView[] webs) {
             WebViewRenderProcess rp = null;
