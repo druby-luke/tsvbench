@@ -144,8 +144,10 @@ for s in d.get('scenes', []):
               f"  first touch after {e.get('idle_ms', 0) // 1000} s idle {f(e.get('first_touch_after_idle_ms'))} ms")
     if e.get('kind') == 'io':
         sw, sr, rr, rw = (e.get(k) or {} for k in ('seq_write', 'seq_read', 'rand_read', 'rand_write'))
-        print(f"  io: seq write {f(sw.get('mb_s'))} MB/s  seq read {f(sr.get('mb_s'))} MB/s  rand read {f(rr.get('iops'), 0)} IOPS"
-              f" (p99 {f(rr.get('p99_us'), 0)} us)  rand write {f(rw.get('iops'), 0)} IOPS (p99 {f(rw.get('p99_us'), 0)} us)"
+        r4, r8 = (e.get(k) or {} for k in ('rand_read_qd4', 'rand_read_qd8'))
+        print(f"  io: seq write {f(sw.get('mb_s'))} MB/s  seq read {f(sr.get('mb_s'))} MB/s  rand read QD1 {f(rr.get('iops'), 0)} IOPS"
+              f" (p99 {f(rr.get('p99_us'), 0)} us, cache hits {f((rr.get('hit_share') or 0) * 100, 0)} %)"
+              + (f"  QD4 {f(r4.get('iops'), 0)}  QD8 {f(r8.get('iops'), 0)} IOPS" if r4 else '') + f"  rand write {f(rw.get('iops'), 0)} IOPS (p99 {f(rw.get('p99_us'), 0)} us)"
               f"  page cache dropped: {e.get('cache_dropped', '-')}{'  ERROR ' + e['error'] if e.get('error') else ''}")
     if e.get('kind') == 'codecs':
         cs = e.get('codecs') or []
@@ -819,7 +821,7 @@ mic_driver() {  # recent Android shows a "microphone blocked" dialog over the ap
 IOF="$OUTDIR/.$LABEL.io.txt"; : > "$IOF"
 io_driver() {  # drop the page cache at each of the app's markers (root only); records whether it worked
   local k=0 n
-  while [ $k -lt 2 ]; do
+  while [ $k -lt 4 ]; do
     n=$(grep -c "IO drop-caches" "$LOG" 2>/dev/null || true)
     if [ "${n:-0}" -gt $k ]; then
       k=$((k + 1))
