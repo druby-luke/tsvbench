@@ -16,6 +16,7 @@ final class Bench {
     static final String EXTRA_SCENE = "scene";
     static final String EXTRA_WARMUP_MS = "warmup_ms";
     static final String EXTRA_DURATION_MS = "duration_ms";
+    static final String EXTRA_RAW_FRAMES = "raw_frames";
     static final String EXTRA_TAIL_MS = "tail_ms";
     static final String EXTRA_ORIENTATION = "orientation";
     static final String EXTRA_OVERLAY = "overlay";

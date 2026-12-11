@@ -112,6 +112,7 @@ Optional extras:
 | `--es web_css_b64 <base64 CSS>` (runner: `--web-css CSS`) | style sheet appended to the page of the `web` and `webgl` scenes, to A/B page features (for example `*{animation:none!important}`); stored as `extra.web_css` | none |
 | `--ei duration 15` | measured seconds per scene | 15 |
 | `--ei warmup 2` | warm-up seconds per scene (not counted) | 2 |
+| runner only: `--raw-frames` (extra `raw_frames true`) | store every frame as `frames_raw` (`cols` t_ms, total_ms, cpu_ms, gpu_ms; ~30 bytes per frame); `run-tsvbench.sh frames-csv <json> [scene]` prints CSV | off |
 | runner only: `--compile FILTER|none` | compile the app with this filter (`pm compile -m`) before the run so background dexopt cannot move it; recorded in `env.runner.dexopt` | speed |
 | `--es orientation portrait\|landscape\|any` | requested orientation | `portrait` |
 | `--ez overlay true` | live fps / missed-vsync overlay, updated once per second | off |
@@ -168,6 +169,8 @@ results. Lines replayed by logcat or stamped by a clock that went backwards are 
 
 To compare two builds, run them with the same settings and from a similar thermal state.
 Run each one at least twice and treat differences under about 5% as noise.
+
+The results file on the device is rewritten after every scene (`"partial": true` until the last scene), so a scene that kills the app, such as `memory`, does not lose the scenes before it.
 
 With `--motion-check` the runner takes 8 screenshots (`MOTION_FRAMES`) in a 6 s tail after the measured window of each animated (the scene keeps running, the tail is not measured, so the screenshots cost no frames; `tail_ms` extra)
 scene and stores `motion` per scene in the JSON: the share of changed pixels between the first two

@@ -78,6 +78,7 @@ public class MainActivity extends Activity {
     private boolean guided = true, forceAuto = true;   // brightness scene: UI defaults
     private Button writeSettingsBtn;
     private int warmupMs = 2000, durationMs = 15000, tailMs = 0;
+    private boolean rawFrames;
     private Bundle memArgs = new Bundle();   // memory scene extras (autorun only)
     private long runStartMs;
     private TextView info, status;
@@ -133,6 +134,7 @@ public class MainActivity extends Activity {
         runId = sanitize(r == null || r.isEmpty() ? String.valueOf(System.currentTimeMillis()) : r);
         durationMs = 1000 * i.getIntExtra("duration", 15);
         tailMs = Math.max(0, i.getIntExtra("tail_ms", 0));
+        rawFrames = i.getBooleanExtra("raw_frames", false);
         warmupMs = 1000 * i.getIntExtra("warmup", 2);
         overlay = i.getBooleanExtra("overlay", false);
         // Brightness scene: passive and observe-only unless asked otherwise.
@@ -731,6 +733,7 @@ public class MainActivity extends Activity {
         i.putExtra(Bench.EXTRA_WARMUP_MS, warmupMs);
         i.putExtra(Bench.EXTRA_DURATION_MS, durationMs);
         i.putExtra(Bench.EXTRA_TAIL_MS, tailMs);
+        i.putExtra(Bench.EXTRA_RAW_FRAMES, rawFrames);
         i.putExtra(Bench.EXTRA_ORIENTATION, orientation);
         i.putExtra(Bench.EXTRA_OVERLAY, overlay);
         i.putExtra(Bench.EXTRA_GUIDED, guided);
@@ -760,6 +763,7 @@ public class MainActivity extends Activity {
         } catch (JSONException ignored) {
         }
         runResults.add(r);
+        writeResults(true);
         lastByScene.put(current, r);
         updateSceneButton(current);
         Log.i(Bench.TAG, logLine(label, runId, r));
@@ -772,6 +776,18 @@ public class MainActivity extends Activity {
     private void finishRun() {
         running = false;
         for (Button b : buttons) { b.setEnabled(true); b.setAlpha(1f); }
+        String path = writeResults(false);
+        status.setText("Done: " + label + (path != null ? "\nsaved " + path : "\nsaving failed"));
+        showResults(runResults);
+        Log.i(Bench.TAG, "DONE label=" + label + " run=" + runId + " file=" + path);
+    }
+
+    /**
+     * Writes the results file (same name every time, overwritten). Called after every scene with partial=true, so a
+     * scene that kills the app (the memory scene) does not lose the scenes before it; the file then says
+     * "partial": true. The final call after the last scene writes the complete file.
+     */
+    private String writeResults(boolean partial) {
         String path = null;
         try {
             JSONObject root = new JSONObject();
@@ -779,6 +795,7 @@ public class MainActivity extends Activity {
             root.put("version", FrameCollector.VERSION);
             root.put("label", label);
             root.put("run_id", runId);
+            if (partial) root.put("partial", true);
             SimpleDateFormat iso = new SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ssZ", Locale.US);
             root.put("time", iso.format(new Date(runStartMs)));
             root.put("time_ms", runStartMs);
@@ -817,9 +834,7 @@ public class MainActivity extends Activity {
         } catch (Exception e) {
             Log.e(Bench.TAG, "writing results failed", e);
         }
-        status.setText("Done: " + label + (path != null ? "\nsaved " + path : "\nsaving failed"));
-        showResults(runResults);
-        Log.i(Bench.TAG, "DONE label=" + label + " run=" + runId + " file=" + path);
+        return path;
     }
 
     // ---- formatting ------------------------------------------------------------------

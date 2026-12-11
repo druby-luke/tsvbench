@@ -28,6 +28,7 @@
 #   run-tsvbench.sh launch [repeats] [label]   start times of the same APK: empty activity cold/warm, main cold
 #   run-tsvbench.sh precheck <a.json> <b.json>   warn when two runs had different conditions (animation scales,
 #                                  brightness, display, refresh, orientation, WebView major, Kiosk Satellite)
+#       --raw-frames: store every frame (vsync, total, cpu, gpu ms) per scene as frames_raw; `frames-csv <json> [scene]` prints it as CSV.
 #       --compile FILTER|none: compile the app with this filter before the run (default speed; none = leave it).
 #       Every run samples the system once per second from the host (CPU/GPU clocks, GPU busy where the
 #       driver exposes it, cpuidle entries, temperatures, MemAvailable) into "sys" in the JSON and per scene;
@@ -591,6 +592,16 @@ case "${1:-}" in
   summary) summary "$2"; exit 0;;
   compare) compare "$2" "$3"; exit 0;;
   precheck) precheck "$2" "$3"; exit $?;;
+  frames-csv) py "$2" "${3:-}" <<'EOF'
+import json, sys
+d = json.load(open(sys.argv[1])); want = sys.argv[2]
+print('scene,' + 't_ms,total_ms,cpu_ms,gpu_ms')
+for s in d.get('scenes', []):
+    fr = s.get('frames_raw')
+    if not fr or (want and s.get('scene') != want): continue
+    for r in fr['rows']: print(s.get('scene') + ',' + ','.join('' if v is None else str(v) for v in r))
+EOF
+    exit $?;;
   launch) shift; launch_test "$@"; exit $?;;
   soak) shift; exec "$HERE/soak.sh" "$@";;
   parity) shift; exec python3 -I "$HERE/parity.py" "$@";;
@@ -638,6 +649,7 @@ while [ $# -gt 0 ]; do
     --wake-wait) WAKE_WAIT="$2"; shift 2;;
     --require-same) REQSAME="$2"; shift 2;;
     --compile) COMPILE="$2"; shift 2;;
+    --raw-frames) AMARGS+=(--ez raw_frames true); shift;;
     --motion-check) MOTION=1; AMARGS+=(--ei tail_ms 6000); shift;;
     --sp-iterations) AMARGS+=(--ei sp_iterations "$2"); SPIT="$2"; shift 2;;
     --app) [ "$2" = flutter ] || { echo "unknown app $2" >&2; exit 2; }; APP=flutter; PKG=org.tsv.bench.flutter; shift 2;;

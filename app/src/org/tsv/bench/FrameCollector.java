@@ -42,6 +42,12 @@ final class FrameCollector implements Window.OnFrameMetricsAvailableListener, Ch
     private final Stats.FloatList swap = new Stats.FloatList();    // swap buffers (includes waits)
     private final Stats.FloatList draw = new Stats.FloatList();
     private final Stats.FloatList sync = new Stats.FloatList();
+    private final Stats.FloatList rawT = new Stats.FloatList();     // raw frames (opt-in): ms since start, total, cpu, gpu
+    private final Stats.FloatList rawTotal = new Stats.FloatList();
+    private final Stats.FloatList rawCpu = new Stats.FloatList();
+    private final Stats.FloatList rawGpu = new Stats.FloatList();
+    private volatile boolean keepRaw;
+    private long rawBase;
     private final Stats.FloatList cpuOver = new Stats.FloatList();  // UI+RT work minus one period (signed)
     private final Stats.FloatList dlOver = new Stats.FloatList();   // TOTAL_DURATION minus deadline (signed)
     private final Stats.FloatList interval = new Stats.FloatList(); // vsync gap between produced frames
@@ -53,6 +59,9 @@ final class FrameCollector implements Window.OnFrameMetricsAvailableListener, Ch
     private final Stats.LongList vsyncs = new Stats.LongList();
 
     void setPeriodMs(float p) { periodMs = p; }
+
+    /** Keep every frame's numbers and write them to the result as frames_raw (opt-in, ~30 bytes per frame). */
+    void setKeepRaw(boolean k) { keepRaw = k; }
 
     void attach(Window w) {
         window = w;
@@ -79,7 +88,7 @@ final class FrameCollector implements Window.OnFrameMetricsAvailableListener, Ch
     void start() {
         synchronized (this) {
             latency.clear(); gpu.clear(); cpu.clear(); uiT.clear(); rtT.clear(); swap.clear();
-            draw.clear(); sync.clear(); interval.clear(); cpuOver.clear(); dlOver.clear();
+            draw.clear(); sync.clear(); interval.clear(); cpuOver.clear(); dlOver.clear(); rawBase = 0; rawT.clear(); rawTotal.clear(); rawCpu.clear(); rawGpu.clear();
             lastVsync = 0;
             frames = jankFrames = gapJank = deadlineJank = deadlineKnown = missedVsyncs = longGaps = 0;
             droppedReports = unknownGaps = 0;
@@ -131,6 +140,13 @@ final class FrameCollector implements Window.OnFrameMetricsAvailableListener, Ch
             rtT.add(ms(rtNs));
             cpu.add(ms(uiNs + rtNs));
             cpuOver.add(ms(uiNs + rtNs) - p);
+            if (keepRaw) {
+                if (rawBase == 0) rawBase = vsync;
+                rawT.add(ms(vsync - rawBase));
+                rawTotal.add(ms(totalNs));
+                rawCpu.add(ms(uiNs + rtNs));
+                rawGpu.add(gpuNs >= 0 ? ms(gpuNs) : Float.NaN);
+            }
             if (deadline > 0) dlOver.add(ms(totalNs - deadline));
             swap.add(ms(fm.getMetric(FrameMetrics.SWAP_BUFFERS_DURATION)));
             draw.add(ms(fm.getMetric(FrameMetrics.DRAW_DURATION)));
@@ -202,6 +218,22 @@ final class FrameCollector implements Window.OnFrameMetricsAvailableListener, Ch
         o.put("latency_ms", Stats.summary(lat));
         o.put("fm_dropped_reports", dr);
         o.put("fm_unknown_gaps", ug);
+        if (keepRaw) {
+            org.json.JSONArray rows = new org.json.JSONArray();
+            float[] rt, rto, rc, rg;
+            synchronized (this) { rt = rawT.raw(); rto = rawTotal.raw(); rc = rawCpu.raw(); rg = rawGpu.raw(); }
+            for (int i = 0; i < rt.length; i++) {
+                org.json.JSONArray row = new org.json.JSONArray();
+                row.put(Math.round(rt[i] * 100.0) / 100.0).put(Math.round(rto[i] * 100.0) / 100.0)
+                        .put(Math.round(rc[i] * 100.0) / 100.0);
+                if (Float.isNaN(rg[i])) row.put(org.json.JSONObject.NULL); else row.put(Math.round(rg[i] * 100.0) / 100.0);
+                rows.put(row);
+            }
+            JSONObject raw = new JSONObject();
+            raw.put("cols", new org.json.JSONArray().put("t_ms").put("total_ms").put("cpu_ms").put("gpu_ms"));
+            raw.put("rows", rows);
+            o.put("frames_raw", raw);
+        }
 
         // Choreographer: main-thread vsync-to-vsync intervals (main-thread stalls/back-pressure).
         int nv = vsyncs.size();
