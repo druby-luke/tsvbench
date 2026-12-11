@@ -124,7 +124,7 @@ def is_bright(s):
 def is_mem(s):
     return (s.get('extra') or {}).get('kind') == 'memory'
 def is_compute(s):
-    return (s.get('extra') or {}).get('kind') in ('compute', 'speedometer', 'wake', 'audio', 'io', 'codecs', 'net', 'sensors', 'ble')
+    return (s.get('extra') or {}).get('kind') in ('compute', 'glbench', 'speedometer', 'wake', 'audio', 'io', 'codecs', 'net', 'sensors', 'ble')
 rows = []
 for s in d.get('scenes', []):
     if is_bright(s) or is_compute(s): continue
@@ -245,6 +245,12 @@ for s in d.get('scenes', []):
               f"{'  ERROR ' + str(e['error']) if e.get('error') else ''}")
         if suites: print(f"    suite means (ms): {suites}")
         if e.get('scores'): print(f"    per iteration: {' '.join(str(x) for x in e['scores'])}")
+    elif e.get('kind') == 'glbench':
+        gv = lambda k: (e.get(k) or {}).get('value')
+        gs = lambda k: (e.get(k) or {}).get('spread_pct')
+        print(f"  glbench: draws {f(gv('draws_kps'))} kdraws/s  fill {f(gv('fill_mpix_s'))} Mpix/s  upload {f(gv('upload_mb_s'))} MB/s"
+              f"  fbo switch {f(gv('fbo_switch_kps'))} k/s  (round spread {f(max([gs(k) or 0 for k in ('draws_kps', 'fill_mpix_s', 'upload_mb_s', 'fbo_switch_kps')]))} %)"
+              f"{'  ERROR ' + e['error'] if e.get('error') else ''}")
     elif e.get('kind') == 'compute':
         print(f"  compute: cpu 1T {f(e.get('cpu1_mops'))} Mops/s  cpu {e.get('threads')}T {f(e.get('cpuN_mops'))} Mops/s"
               f"  copy 1T {f(e.get('copy1_mbs'), 0)} MB/s  copy {e.get('threads')}T {f(e.get('copyN_mbs'), 0)} MB/s"
@@ -312,6 +318,8 @@ metrics = [('fps', 'fps', False), ('jank %', 'jank', True), ('gap jank %', 'gapj
     ('SV A fps', 'extra.surface_a_fps', False),
     ('web create ms', 'extra.load.webview_create_ms', True), ('page visible ms', 'extra.load.first_visible_ms', True),
     ('page finished ms', 'extra.load.page_finished_ms', True),
+    ('gl draws kps', 'extra.draws_kps.value', False), ('gl fill Mpix/s', 'extra.fill_mpix_s.value', False),
+    ('gl upload MB/s', 'extra.upload_mb_s.value', False), ('gl fbo switch kps', 'extra.fbo_switch_kps.value', False),
     ('cpu 1T Mops/s', 'extra.cpu1_mops', False), ('cpu all Mops/s', 'extra.cpuN_mops', False),
     ('copy 1T MB/s', 'extra.copy1_mbs', False), ('copy all MB/s', 'extra.copyN_mbs', False),
     ('DRAM latency ns', 'extra.latency_ns', True),
@@ -919,7 +927,7 @@ for ((i = 0; i < TIMEOUT; i++)); do
   if [ "$MOTION" = 1 ]; then
     for sc in $(grep -F "START label=$LABEL run=$RUNID scene=" "$LOG" 2>/dev/null | sed 's/.* scene=\([a-z-]*\).*/\1/' | tr -d '\r'); do
       case "$MSEEN" in *",$sc,"*) continue;; esac; MSEEN="$MSEEN$sc,"
-      case "$sc" in tiles|brightness|compute|memory|speedometer|touch|wake|audio|io|codecs|sensors|net|ble) continue;; esac
+      case "$sc" in tiles|brightness|compute|glbench|memory|speedometer|touch|wake|audio|io|codecs|sensors|net|ble) continue;; esac
       motion_capture "$sc" & MPIDS+=($!)
     done
   fi

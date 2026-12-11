@@ -61,6 +61,8 @@ final class Bench {
         new Scene("memory", "Memory pressure", MemorySceneActivity.class, false),
         // Not a smoothness scene: still scaling/crop cases for a display CRC check.
         new Scene("tiles", "Still scaled tiles (CRC)", TilesSceneActivity.class, false),
+        // Not a smoothness scene: offscreen OpenGL ES microbenchmarks (draw overhead, fill, upload, FBO switch).
+        new Scene("glbench", "OpenGL microbench (offscreen)", GlBenchSceneActivity.class, false),
         // Not a smoothness scene: raw CPU, memory bandwidth and DRAM latency numbers.
         new Scene("compute", "CPU and memory", ComputeSceneActivity.class, false),
         // Not a smoothness scene: Speedometer 3 web-app score (needs a pushed copy, see the README).
