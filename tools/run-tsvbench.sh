@@ -429,7 +429,18 @@ EOF
 # Paths: mainline msm (devfreq 1c00000.gpu) and the 3.18 kgsl driver of Android 8.1 builds
 # (devfreq 1c00000.qcom,kgsl-3d0, gpubusy, cpubw); interconnect/DDR votes are not sampled (debugfs).
 read -r -d '' SYS_SH <<'EOF' || true
-echo tsvbench-sys t=$(date +%s%3N) cpu=$(cat /sys/devices/system/cpu/cpu[0-9]*/cpufreq/scaling_cur_freq 2>/dev/null | tr '\n' ,) idle=$(for s in /sys/devices/system/cpu/cpu0/cpuidle/state*; do n=${s##*state}; cat /sys/devices/system/cpu/cpu[0-9]*/cpuidle/state$n/usage 2>/dev/null | awk '{t+=$1} END{printf "%d,", t}'; done) gpu=$(cat /sys/class/devfreq/*.gpu/cur_freq /sys/class/devfreq/*kgsl-3d0/cur_freq 2>/dev/null | head -1) gbusy=$(cat /sys/class/kgsl/kgsl-3d0/gpubusy 2>/dev/null | tr -s ' ' ,) ddr=$(cat /sys/class/devfreq/soc:qcom,cpubw/cur_freq 2>/dev/null) mem=$(awk '/MemAvailable/{print $2}' /proc/meminfo) tz=$(for z in /sys/class/thermal/thermal_zone*; do printf '%s:%s,' "$(cat $z/type)" "$(cat $z/temp 2>/dev/null)"; done)
+# Fork-free: only shell builtins (read, arithmetic, globbing) plus one date per sample; the sampler itself must
+# not cost CPU time on the unit while a scene is measured.
+c=; for f in /sys/devices/system/cpu/cpu[0-9]*/cpufreq/scaling_cur_freq; do read v < $f 2>/dev/null && c="$c$v,"; done
+i=; for s in /sys/devices/system/cpu/cpu0/cpuidle/state*; do n=${s##*state}; u=0; for f in /sys/devices/system/cpu/cpu[0-9]*/cpuidle/state$n/usage; do read v < $f 2>/dev/null && u=$((u+v)); done; i="$i$u,"; done
+g=; for f in /sys/class/devfreq/*.gpu/cur_freq /sys/class/devfreq/*kgsl-3d0/cur_freq; do [ -r $f ] && { read g < $f; break; }; done
+gb=; [ -r /sys/class/kgsl/kgsl-3d0/gpubusy ] && { read a1 a2 < /sys/class/kgsl/kgsl-3d0/gpubusy; gb="$a1,$a2"; }
+d=; [ -r /sys/class/devfreq/soc:qcom,cpubw/cur_freq ] && read d < /sys/class/devfreq/soc:qcom,cpubw/cur_freq
+m=; pf=; po=; pi=; while read k v r; do case $k in MemAvailable:) m=$v;; esac; done < /proc/meminfo
+while read k v; do case $k in pgmajfault) pf=$v;; pswpin) pi=$v;; pswpout) po=$v;; esac; done < /proc/vmstat
+ps=; for r in cpu memory io; do [ -r /proc/pressure/$r ] && { read w a1 a2 a3 a4 < /proc/pressure/$r; ps="$ps$r:${a4#total=},"; }; done
+z=; for zz in /sys/class/thermal/thermal_zone*; do read ty < $zz/type; read tv < $zz/temp 2>/dev/null; z="$z$ty:$tv,"; done
+echo tsvbench-sys t=$(date +%s%3N) cpu=$c idle=$i gpu=$g gbusy=$gb ddr=$d mem=$m tz=$z psi=$ps vm=$pf,$pi,$po
 EOF
 read -r -d '' SYS_PY <<'EOF' || true
 import json, sys
@@ -452,6 +463,11 @@ def parse(path):
         if len(gb) == 2 and gb[1] > 0: smp['gpu_busy_pct'] = round(100 * gb[0] / gb[1], 1)
         if kv.get('ddr', '').isdigit(): smp['ddr_vote'] = int(kv['ddr'])
         if kv.get('mem', '').isdigit(): smp['mem_avail_kb'] = int(kv['mem'])
+        for q in kv.get('psi', '').split(','):
+            n, _, v = q.partition(':')
+            if n and v.isdigit(): smp['psi_' + n + '_us'] = int(v)
+        vm = kv.get('vm', '').split(',')
+        if len(vm) == 3 and all(x.isdigit() for x in vm): smp['vm_majfault'], smp['vm_swapin'], smp['vm_swapout'] = map(int, vm)
         tz = {}
         for p in kv.get('tz', '').split(','):
             n, _, v = p.rpartition(':')
@@ -470,6 +486,10 @@ def agg(ss, dt_s):
     a['max_temp_c'] = max(hot) if hot else None
     mem = [s['mem_avail_kb'] for s in ss if 'mem_avail_kb' in s]
     a['mem_avail_min_mb'] = min(mem) // 1024 if mem else None
+    for k in ('psi_cpu_us', 'psi_memory_us', 'psi_io_us'):
+        if k in ss[0] and k in ss[-1]: a[k[:-3] + '_stall_ms'] = round((ss[-1][k] - ss[0][k]) / 1000, 1)
+    for k in ('vm_majfault', 'vm_swapin', 'vm_swapout'):
+        if k in ss[0] and k in ss[-1]: a[k + '_delta'] = ss[-1][k] - ss[0][k]
     i0, i1 = ss[0]['idle_usage'], ss[-1]['idle_usage']
     if len(i0) == len(i1) and i0 and dt_s > 0:
         a['idle_entries_per_s'] = [round((b - c) / dt_s) for c, b in zip(i0, i1)]

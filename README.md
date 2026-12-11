@@ -461,7 +461,10 @@ per state summed over the cores, `gpu_hz`, `gpu_busy_pct` where the driver expos
 driver of older vendor kernels), `ddr_vote` (kgsl-era `cpubw` devfreq), `mem_avail_kb`, `temp_c` per
 thermal zone, normalised to degrees C). Each scene carries `t_start_ms` / `t_end_ms` and a `sys`
 summary over its span: `cpu_mhz_mean`, `gpu_mhz_mean`, `gpu_busy_pct`, `max_temp_c` (CPU, GPU and
-tsens zones), `mem_avail_min_mb` and `idle_entries_per_s`. Missing nodes are skipped. The summary
+tsens zones), `mem_avail_min_mb` and `idle_entries_per_s`, plus, where the kernel has them, the stall time
+per scene from PSI (`psi_cpu_stall_ms`, `psi_memory_stall_ms`, `psi_io_stall_ms`) and the deltas of major faults
+and swap in/out (`vm_*_delta`). The sampler uses shell builtins only (one `date` and one `sleep` per sample, interval
+~1.09 s; the earlier version forked ~40 processes and ran at ~2.1 s). Missing nodes are skipped. The summary
 prints one `sys` line per scene and one `env` line.
 
 ## Storage health
