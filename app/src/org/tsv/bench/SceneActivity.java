@@ -36,6 +36,8 @@ abstract class SceneActivity extends Activity implements Choreographer.FrameCall
     protected String sceneId;
     protected int warmupMs;
     protected int durationMs;
+    /** Time the scene keeps running after the measured window (not counted); the runner takes its screencaps then. */
+    protected int tailMs;
     protected float periodMs = 1000f / 60f;
     protected float refreshHz = 60f;
 
@@ -103,6 +105,7 @@ abstract class SceneActivity extends Activity implements Choreographer.FrameCall
         sceneId = getIntent().getStringExtra(Bench.EXTRA_SCENE);
         warmupMs = getIntent().getIntExtra(Bench.EXTRA_WARMUP_MS, 2000);
         durationMs = getIntent().getIntExtra(Bench.EXTRA_DURATION_MS, 15000);
+        tailMs = getIntent().getIntExtra(Bench.EXTRA_TAIL_MS, 0);
         applyOrientation(this, getIntent().getStringExtra(Bench.EXTRA_ORIENTATION));
         Display d = Compat.display(this);
         if (d != null && d.getRefreshRate() > 1f) {
@@ -116,7 +119,7 @@ abstract class SceneActivity extends Activity implements Choreographer.FrameCall
         ticking = true;
         Choreographer.getInstance().postFrameCallback(this);
         // createContent() may adjust warmupMs/durationMs (e.g. the brightness scene).
-        main.postDelayed(watchdog, warmupMs + (selfTimed() ? 0L : durationMs) + 30000L + extraTimeoutMs());
+        main.postDelayed(watchdog, warmupMs + (selfTimed() ? 0L : durationMs) + 30000L + extraTimeoutMs() + tailMs);
         if (readyOnCreate()) main.post(this::sceneReady);
         Compat.onBack(this, () -> fail("cancelled"));
     }
@@ -222,6 +225,11 @@ abstract class SceneActivity extends Activity implements Choreographer.FrameCall
         if (delivered || ended) return;
         ended = true;
         collector.stop();
+        if (tailMs > 0 && !selfTimed()) main.postDelayed(this::finishMeasure, tailMs); else finishMeasure();
+    }
+
+    private void finishMeasure() {
+        if (delivered) return;
         onMeasureStop();
         final boolean[] once = {false};
         Runnable timeout = () -> {

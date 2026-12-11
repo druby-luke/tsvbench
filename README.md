@@ -168,7 +168,7 @@ results. Lines replayed by logcat or stamped by a clock that went backwards are 
 To compare two builds, run them with the same settings and from a similar thermal state.
 Run each one at least twice and treat differences under about 5% as noise.
 
-With `--motion-check` the runner takes 8 screenshots (`MOTION_FRAMES`) in the middle of each animated
+With `--motion-check` the runner takes 8 screenshots (`MOTION_FRAMES`) in a 6 s tail after the measured window of each animated (the scene keeps running, the tail is not measured, so the screenshots cost no frames; `tail_ms` extra)
 scene and stores `motion` per scene in the JSON: the share of changed pixels between the first two
 (0.5 s apart; status and navigation bar excluded), the number of colours, how far the share of near-white
 and pure-black pixels varies between the frames (`flash_pct`, in points) and a verdict (`OK`, `FROZEN`

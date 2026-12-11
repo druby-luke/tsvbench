@@ -636,7 +636,7 @@ while [ $# -gt 0 ]; do
     --wake-repeats) WAKE_N="$2"; shift 2;;
     --wake-wait) WAKE_WAIT="$2"; shift 2;;
     --require-same) REQSAME="$2"; shift 2;;
-    --motion-check) MOTION=1; shift;;
+    --motion-check) MOTION=1; AMARGS+=(--ei tail_ms 6000); shift;;
     --sp-iterations) AMARGS+=(--ei sp_iterations "$2"); SPIT="$2"; shift 2;;
     --app) [ "$2" = flutter ] || { echo "unknown app $2" >&2; exit 2; }; APP=flutter; PKG=org.tsv.bench.flutter; shift 2;;
     --renderer) AMARGS+=(--es renderer "$2"); shift 2;;
@@ -788,14 +788,14 @@ fi
   --es runid "$RUNID" "${AMARGS[@]}" >/dev/null
 
 MOTF="$OUTDIR/.$LABEL.motion.txt"; : > "$MOTF"; MPIDS=(); MSEEN=","
-# --motion-check: in the middle of each animated scene, MOTION_FRAMES raw screencaps (default 8, as fast as adb
+# --motion-check: in the tail after each animated scene's measured window (tail_ms 6 s, not counted), MOTION_FRAMES raw screencaps (default 8, as fast as adb
 # delivers them, ~0.2-0.3 s apart). Frames 1 and 2 give the share of changed pixels and the number of colours
 # (status and navigation bars excluded): a frozen or blank scene can still report 60 fps. Every frame also gives
 # its share of near-white and of pure-black pixels: a scene whose white or black share jumps by more than 15
 # points between frames flickers (e.g. a driver drawing some frames with missing content). Captures are deleted.
 motion_capture() {  # scene
   local sc="$1" k fs=()
-  sleep $(( WARM + DUR / 2 ))
+  sleep $(( WARM + DUR ))   # the scene keeps running for tail_ms after the measured window (see MOTION below)
   for k in $(seq "${MOTION_FRAMES:-8}"); do
     fs+=("$OUTDIR/.$LABEL.$sc.m$k.raw"); "$ADB" exec-out screencap > "${fs[-1]}" 2>/dev/null
     [ "$k" = 1 ] && sleep 0.5
@@ -894,7 +894,7 @@ for ((i = 0; i < TIMEOUT; i++)); do
   if [ "$MOTION" = 1 ]; then
     for sc in $(grep -F "START label=$LABEL run=$RUNID scene=" "$LOG" 2>/dev/null | sed 's/.* scene=\([a-z-]*\).*/\1/' | tr -d '\r'); do
       case "$MSEEN" in *",$sc,"*) continue;; esac; MSEEN="$MSEEN$sc,"
-      case "$sc" in tiles|brightness|compute|memory|speedometer) continue;; esac
+      case "$sc" in tiles|brightness|compute|memory|speedometer|touch|wake|audio|io|codecs|sensors|net|ble) continue;; esac
       motion_capture "$sc" & MPIDS+=($!)
     done
   fi

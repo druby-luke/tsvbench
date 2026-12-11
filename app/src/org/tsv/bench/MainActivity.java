@@ -77,7 +77,7 @@ public class MainActivity extends Activity {
     private boolean overlay;
     private boolean guided = true, forceAuto = true;   // brightness scene: UI defaults
     private Button writeSettingsBtn;
-    private int warmupMs = 2000, durationMs = 15000;
+    private int warmupMs = 2000, durationMs = 15000, tailMs = 0;
     private Bundle memArgs = new Bundle();   // memory scene extras (autorun only)
     private long runStartMs;
     private TextView info, status;
@@ -132,6 +132,7 @@ public class MainActivity extends Activity {
         String r = i.getStringExtra("runid");
         runId = sanitize(r == null || r.isEmpty() ? String.valueOf(System.currentTimeMillis()) : r);
         durationMs = 1000 * i.getIntExtra("duration", 15);
+        tailMs = Math.max(0, i.getIntExtra("tail_ms", 0));
         warmupMs = 1000 * i.getIntExtra("warmup", 2);
         overlay = i.getBooleanExtra("overlay", false);
         // Brightness scene: passive and observe-only unless asked otherwise.
@@ -729,6 +730,7 @@ public class MainActivity extends Activity {
         i.putExtra(Bench.EXTRA_SCENE, s.id);
         i.putExtra(Bench.EXTRA_WARMUP_MS, warmupMs);
         i.putExtra(Bench.EXTRA_DURATION_MS, durationMs);
+        i.putExtra(Bench.EXTRA_TAIL_MS, tailMs);
         i.putExtra(Bench.EXTRA_ORIENTATION, orientation);
         i.putExtra(Bench.EXTRA_OVERLAY, overlay);
         i.putExtra(Bench.EXTRA_GUIDED, guided);
