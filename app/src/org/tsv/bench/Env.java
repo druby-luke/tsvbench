@@ -37,6 +37,11 @@ final class Env {
             o.put("time_ms", System.currentTimeMillis());
             o.put("uptime_s", SystemClock.elapsedRealtime() / 1000);
             o.put("sdk", Build.VERSION.SDK_INT);
+            o.put("kernel", System.getProperty("os.version"));
+            try {
+                o.put("app_version", a.getPackageManager().getPackageInfo(a.getPackageName(), 0).versionName);
+            } catch (Exception ignored) {
+            }
             o.put("fingerprint", Build.FINGERPRINT);
             o.put("abis", String.join(",", Build.SUPPORTED_ABIS));
             PackageInfo wv = WebView.getCurrentWebViewPackage();

@@ -539,11 +539,20 @@ wv = lambda e: (e.get('webview_version') or '').split('.')[0]
 if wv(ea) != wv(eb): bad.append(('webview major', wv(ea), wv(eb)))
 ka, kb = (a.get('env') or {}).get('ks_running'), (b.get('env') or {}).get('ks_running')
 if ka is not None and kb is not None and ka != kb: bad.append(('kiosk satellite running', ka, kb))
+ra, rb = (a.get('env') or {}).get('runner'), (b.get('env') or {}).get('runner')
+if ra is not None and rb is not None:
+    for k in sorted(set(ra) | set(rb)):
+        if k == 'boot_id': continue
+        if ra.get(k) != rb.get(k): bad.append((k, ra.get(k), rb.get(k)))
+    if ra.get('boot_id') and ra.get('boot_id') == rb.get('boot_id'): print("precheck: both runs in the same boot")
+    else: print("precheck: runs in different boots (boot-to-boot variation applies)")
+elif ra is None or rb is None:
+    print("precheck: a run has no runner conditions (TsvBench before 3.15): kernel, governors, properties, driver NOT checked")
 if bad:
     print("!!! precheck: conditions DIFFER between the runs; read the comparison with that in mind:")
     for k, x, y in bad: print(f"!!!   {k}: {x}  vs  {y}")
     sys.exit(1)
-print("precheck: same conditions (animation scales, brightness, display, refresh, orientation, WebView major, KS)")
+print("precheck: same conditions (animation scales, brightness, display, refresh, orientation, WebView major, KS, kernel, governors, GPU devfreq, properties, driver hash, compile filter)")
 EOF
 }
 
@@ -1021,6 +1030,26 @@ json.dump(d, open(sys.argv[1], 'w'), indent=1)" "$TMP" "$STRAW" || true
 print(json.dumps(s) if s.get('readable') and s.get('source') == 'adb' else '')" "$TMP" 2>/dev/null || true)"
   [ -n "$SJ" ] && storage_to_app "$SJ"
 fi
+# Run conditions the app cannot read (runner side, adb): kernel, boot id, governors, GPU devfreq, Mesa/HWUI
+# properties, driver hash and the app's compile filter. Written to env.runner; precheck compares them.
+COND_SH='echo kernel=$(uname -r); echo boot_id=$(cat /proc/sys/kernel/random/boot_id 2>/dev/null)
+for p in /sys/devices/system/cpu/cpufreq/policy*; do [ -d $p ] && echo "gov.$(basename $p)=$(cat $p/scaling_governor 2>/dev/null) min=$(cat $p/scaling_min_freq 2>/dev/null) max=$(cat $p/scaling_max_freq 2>/dev/null) rl=$(cat $p/schedutil/rate_limit_us 2>/dev/null)"; done
+for g in /sys/class/devfreq/*gpu*; do [ -d $g ] && echo "gpu=$(cat $g/governor 2>/dev/null) min=$(cat $g/min_freq 2>/dev/null) max=$(cat $g/max_freq 2>/dev/null)"; done
+getprop | grep -E "^\[(vendor\.mesa\.|debug\.hwui\.|debug\.renderengine\.|debug\.sf\.|persist\.sys\.(usap|dalvik))" | tr -d "[]" | sed "s/: /=/;s/^/prop./"
+for f in /vendor/lib64/libgallium_dri.so /vendor/lib64/egl/libGLES_mesa.so; do [ -f $f ] && echo "sha.$(basename $f)=$(sha256sum $f | cut -c1-16)"; done
+echo "dexopt=$(dumpsys package dexopt 2>/dev/null | grep -A3 "\[org.tsv.bench\]" | grep -o "status=[a-z-]*" | head -1)"
+echo "app=$(dumpsys package org.tsv.bench 2>/dev/null | grep -m1 versionName= | cut -d= -f2)"'
+"$ADB" shell "$COND_SH" 2>/dev/null | tr -d '\r' > "$OUTDIR/.$LABEL.cond.txt" || true
+python3 -I - "$TMP" "$OUTDIR/.$LABEL.cond.txt" <<'PYEOF' || echo "run conditions could not be merged" >&2
+import json, sys
+d = json.load(open(sys.argv[1])); r = {}
+for ln in open(sys.argv[2]):
+    k, _, v = ln.rstrip('\n').partition('=')
+    if k: r[k] = v
+if r: d.setdefault('env', {})['runner'] = r
+json.dump(d, open(sys.argv[1], 'w'), indent=1)
+PYEOF
+rm -f "$OUTDIR/.$LABEL.cond.txt"
 mv "$TMP" "$OUT"
 echo "saved $OUT"
 summary "$OUT"

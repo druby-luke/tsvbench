@@ -443,11 +443,16 @@ an `env` block with a `start` and an `end` snapshot taken by the app: SDK, finge
 package and version, GL renderer and version, the three animation scales, screen brightness and auto
 mode, display size, refresh rate, density, uptime, available and total memory, low-memory flag and
 the thermal status (API 29+, else -1). The runner adds `env.ks_running` (whether Kiosk Satellite is
-running, a common wall-panel app).
+running, a common wall-panel app) and `env.runner` (read over adb at the end of the run: kernel, boot id,
+CPU governors and limits per policy, GPU devfreq governor and limits, `vendor.mesa.*`, `debug.hwui.*`,
+`debug.renderengine.*`, `debug.sf.*` properties, hash of the Mesa driver, the app's compile filter and version).
+The app adds `kernel` and `app_version` to the snapshots.
 
 `precheck <a.json> <b.json>` (or `--require-same <a.json>` on a new run) compares the animation
 scales, brightness, display, density, refresh rate, orientation, WebView major version and
-`ks_running`, and prints a loud warning per difference (exit code 1).
+`ks_running` and every `env.runner` entry except the boot id (a stale property, another governor or driver, a
+different compile filter), and prints a loud warning per difference (exit code 1). It also says whether both
+runs were in the same boot.
 
 The app cannot read clocks or temperatures on recent Android (SELinux), so the runner samples them
 over adb about once per second while the run lasts (`--no-sampler` switches this off). The raw
