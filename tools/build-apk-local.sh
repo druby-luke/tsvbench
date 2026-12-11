@@ -5,7 +5,7 @@
 # Usage: tools/build-apk-local.sh [out.apk]        (default: ./TsvBench-local.apk)
 # Env:   ANDROID_SDK  (default ~/Android/Sdk), BUILD_TOOLS (default: newest in the SDK),
 #        PLATFORM     (default: newest android-NN in the SDK; the API level to compile against),
-#        VERSION_CODE (default 37), VERSION_NAME (default: git describe),
+#        VERSION_CODE (default 37), TARGET_SDK (default 37), VERSION_NAME (default: git describe),
 #        KEY_PK8 / KEY_PEM: signing key. Default: the public AOSP test key (testkey), the same key
 #        the release APKs built in an AOSP tree carry, so this APK installs over a release
 #        (`adb install -r`). It is downloaded once from AOSP into ~/.cache/tsvbench-testkey/.
@@ -18,6 +18,7 @@ BT="${BUILD_TOOLS:-$(ls -d "$SDK"/build-tools/* | sort -V | tail -1)}"
 PLAT="${PLATFORM:-$(ls -d "$SDK"/platforms/android-* | sort -V | tail -1)}"
 JAR="$PLAT/android.jar"
 VCODE="${VERSION_CODE:-37}"
+TSDK="${TARGET_SDK:-37}"   # independent of the version code
 VNAME="${VERSION_NAME:-$(git -C "$HERE" describe --tags --always --dirty 2>/dev/null || echo dev)}"
 for t in aapt2 d8 zipalign apksigner; do [ -x "$BT/$t" ] || { echo "missing $BT/$t" >&2; exit 1; }; done
 [ -f "$JAR" ] || { echo "missing $JAR" >&2; exit 1; }
@@ -28,7 +29,7 @@ mkdir -p "$W/res" "$W/gen" "$W/classes" "$W/dex"
 # 1. resources -> R.java + base APK with manifest, resources and assets
 "$BT/aapt2" compile --dir "$APP/res" -o "$W/res/"
 "$BT/aapt2" link -o "$W/base.apk" -I "$JAR" --manifest "$APP/AndroidManifest.xml" -A "$APP/assets" \
-  --java "$W/gen" --min-sdk-version 27 --target-sdk-version "$VCODE" \
+  --java "$W/gen" --min-sdk-version 27 --target-sdk-version "$TSDK" \
   --version-code "$VCODE" --version-name "$VNAME" "$W"/res/*.flat
 
 # 2. javac (local JDK if there is one, else a JDK container)

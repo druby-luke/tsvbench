@@ -3,9 +3,10 @@
 A small UI smoothness benchmark app for the **Lenovo ThinkSmart View** (CD-18781Y,
 Qualcomm msm8953) running **LineageOS 24 (Android 17)** on the mainline-kernel port.
 
-TsvBench (`org.tsv.bench`) runs six self-driven scenes and records frame timing for each:
-list scrolling, layer composition, 2D canvas drawing, animated UI, a WebView dashboard and
-H.264 video playback. You don't touch the screen and nothing is driven with `input swipe`.
+TsvBench (`org.tsv.bench`) runs self-driven scenes and records frame timing for each. The default set is six smoothness
+scenes: list scrolling, layer composition, 2D canvas drawing, animated UI, a WebView dashboard and
+H.264 video playback; more scenes (hadash, webgl, touch, wake, audio, io, codecs, sensors, net, ble, memory,
+speedometer, ...) run when named, see the scene table below. You don't touch the screen and nothing is driven with `input swipe`.
 Every run shows the same content with the same motion: motion is a function of the time
 since the scene's first frame, and all random content comes from fixed seeds. That makes it
 useful for comparing two builds, kernels or settings on the same device.
@@ -27,7 +28,7 @@ very differently from Android's own renderer on an older GPU. The same runner dr
 
 It was written for the ThinkSmart View LineageOS port at
 [salaman/tsv-lineage](https://github.com/salaman/tsv-lineage). The app itself uses only public
-SDK APIs (min SDK 34), so it should run on other Android 14+ devices too, but it has only
+SDK APIs (min SDK 27, target SDK 37), so it should run on other Android 8.1+ devices too, but it has only
 been tuned and tested on the ThinkSmart View.
 
 ## Scenes
@@ -72,12 +73,16 @@ across releases. Before Android 13, back cancels a scene through `onBackPressed(
 
 ## Install
 
-Download `TsvBench-v3.6.apk` from the [Releases](../../releases) page, check it against
+On a screen with a smallest width of 600 dp or more, an app with target SDK 37 ignores the requested
+orientation on Android 17 (the ThinkSmart View at density 160 is 800 dp wide; at 260 it is 492 dp and the request holds).
+The audio scene saves its recordings as WAV files; they stay in the app's files dir until the app data is cleared.
+
+Download `TsvBench-<version>.apk` from the [Releases](../../releases) page, check it against
 `SHA256SUMS`, and install it with adb:
 
 ```sh
 sha256sum -c SHA256SUMS
-adb install -r TsvBench-v3.6.apk
+adb install -r TsvBench-<version>.apk
 ```
 
 The release APK is signed with the **AOSP default test key**. If you have a TsvBench build
@@ -588,7 +593,7 @@ and a `platforms/android-NN`). It uses `javac` if a JDK is installed, otherwise 
 R.java), javac against `android.jar`, d8, zipalign, apksigner. By default it signs with the public AOSP
 test key (downloaded once from AOSP into `~/.cache/tsvbench-testkey/`) and version code 37, so the
 result installs over a release with `adb install -r`. Set `KEY_PK8`/`KEY_PEM` for your own key,
-`VERSION_CODE`/`VERSION_NAME`/`PLATFORM` to override the defaults.
+`VERSION_CODE`/`VERSION_NAME`/`TARGET_SDK`/`PLATFORM` to override the defaults.
 
 An APK signed with a different key than the installed one has to replace it: `adb uninstall
 org.tsv.bench` first (results stored in the app are lost).
