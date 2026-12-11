@@ -52,6 +52,7 @@ final class FrameCollector implements Window.OnFrameMetricsAvailableListener, Ch
     private final java.util.HashMap<Long, Integer> jankTypes = new java.util.HashMap<>();
     private long firstId = Long.MAX_VALUE, lastId = -1;
     private long rawBase;
+    private final Stats.LongList rawVs = new Stats.LongList();
     private final Stats.FloatList cpuOver = new Stats.FloatList();  // UI+RT work minus one period (signed)
     private final Stats.FloatList dlOver = new Stats.FloatList();   // TOTAL_DURATION minus deadline (signed)
     private final Stats.FloatList interval = new Stats.FloatList(); // vsync gap between produced frames
@@ -92,7 +93,7 @@ final class FrameCollector implements Window.OnFrameMetricsAvailableListener, Ch
     void start() {
         synchronized (this) {
             latency.clear(); gpu.clear(); cpu.clear(); uiT.clear(); rtT.clear(); swap.clear();
-            draw.clear(); sync.clear(); interval.clear(); cpuOver.clear(); dlOver.clear(); rawBase = 0; rawT.clear(); rawTotal.clear(); rawCpu.clear(); rawGpu.clear();
+            draw.clear(); sync.clear(); interval.clear(); cpuOver.clear(); dlOver.clear(); rawBase = 0; rawVs.clear(); rawT.clear(); rawTotal.clear(); rawCpu.clear(); rawGpu.clear();
             lastVsync = 0;
             frames = jankFrames = gapJank = deadlineJank = deadlineKnown = missedVsyncs = longGaps = 0;
             droppedReports = unknownGaps = 0;
@@ -154,6 +155,7 @@ final class FrameCollector implements Window.OnFrameMetricsAvailableListener, Ch
             cpuOver.add(ms(uiNs + rtNs) - p);
             if (keepRaw) {
                 if (rawBase == 0) rawBase = vsync;
+                rawVs.add(vsync);
                 rawT.add(ms(vsync - rawBase));
                 rawTotal.add(ms(totalNs));
                 rawCpu.add(ms(uiNs + rtNs));
@@ -188,6 +190,37 @@ final class FrameCollector implements Window.OnFrameMetricsAvailableListener, Ch
             lastVsync = vsync;
             if (gapped || late) jankFrames++;
         }
+    }
+
+    /** Frame statistics for the frames whose vsync lies in [fromNs, toNs) (needs setKeepRaw(true)). */
+    synchronized JSONObject windowStats(long fromNs, long toNs) throws JSONException {
+        Stats.FloatList cp = new Stats.FloatList();
+        int n = 0, longGaps = 0, missed = 0, over = 0;
+        long prev = 0;
+        float p = periodMs;
+        for (int i = 0; i < rawVs.size(); i++) {
+            long v = rawVs.get(i);
+            if (v < fromNs || v >= toNs) continue;
+            n++;
+            float c = rawCpu.get(i);
+            cp.add(c);
+            if (c > p) over++;
+            if (prev != 0) {
+                float gap = ms(v - prev);
+                if (gap >= 1.5f * p) { longGaps++; missed += Math.max(1, Math.round(gap / p) - 1); }
+            }
+            prev = v;
+        }
+        float[] s = cp.sorted();
+        JSONObject o = new JSONObject();
+        o.put("frames", n);
+        o.put("long_gaps", longGaps);
+        o.put("missed_vsyncs", missed);
+        o.put("cpu_over_period", over);
+        Stats.put(o, "cpu_p50_ms", Stats.pct(s, 50));
+        Stats.put(o, "cpu_p90_ms", Stats.pct(s, 90));
+        Stats.put(o, "cpu_max_ms", s.length == 0 ? Float.NaN : s[s.length - 1]);
+        return o;
     }
 
     /** SurfaceFlinger's classification of the frames of this window (API 36+), or {"available": false}. */

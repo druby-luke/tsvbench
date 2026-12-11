@@ -124,7 +124,7 @@ def is_bright(s):
 def is_mem(s):
     return (s.get('extra') or {}).get('kind') == 'memory'
 def is_compute(s):
-    return (s.get('extra') or {}).get('kind') in ('compute', 'glbench', 'speedometer', 'wake', 'audio', 'io', 'codecs', 'net', 'sensors', 'ble')
+    return (s.get('extra') or {}).get('kind') in ('compute', 'glbench', 'entry', 'speedometer', 'wake', 'audio', 'io', 'codecs', 'net', 'sensors', 'ble')
 rows = []
 for s in d.get('scenes', []):
     if is_bright(s) or is_compute(s): continue
@@ -245,6 +245,9 @@ for s in d.get('scenes', []):
               f"{'  ERROR ' + str(e['error']) if e.get('error') else ''}")
         if suites: print(f"    suite means (ms): {suites}")
         if e.get('scores'): print(f"    per iteration: {' '.join(str(x) for x in e['scores'])}")
+    elif e.get('kind') == 'entry':
+        fl = e.get('flings') or []
+        print("  entry: " + "  ".join(f"fling {i + 1}: {x.get('frames')} frames, cpu p50 {f(x.get('cpu_p50_ms'))} max {f(x.get('cpu_max_ms'))} ms, {x.get('cpu_over_period')} over a period, {x.get('long_gaps')} long gaps" for i, x in enumerate(fl)))
     elif e.get('kind') == 'glbench':
         gv = lambda k: (e.get(k) or {}).get('value')
         gs = lambda k: (e.get(k) or {}).get('spread_pct')
@@ -527,6 +530,34 @@ EOF
 #   empty-warm  EmptyActivity again while its process is alive (activity finished with BACK)
 #   main-cold   TsvBench's main screen after force-stop
 # am start -W TotalTime (WaitTime when TotalTime is missing); median and p90. JSON to $OUTDIR/<label>.json.
+# entry [repeats=5] [label]: cold start of the app process, then flings injected like a person (scene `entry`);
+# per repeat one JSON, then first fling against the later ones over all repeats.
+entry_test() {
+  local n="${1:-5}" label="${2:-entry-$(date +%Y%m%d-%H%M%S)}" i
+  mkdir -p "$OUTDIR"
+  for ((i = 1; i <= n; i++)); do
+    "$ADB" shell am force-stop "$PKG"; sleep 2
+    "$0" "$label-$i" --scenes entry --warmup 0 --duration 7 --no-install --compile none >/dev/null 2>&1 || echo "repeat $i failed" >&2
+  done
+  py "$OUTDIR" "$label" "$n" <<'ENTRYPY'
+import json, sys, os, statistics as st
+d, label, n = sys.argv[1], sys.argv[2], int(sys.argv[3])
+first, later = [], []
+for i in range(1, n + 1):
+    p = os.path.join(d, f"{label}-{i}.json")
+    if not os.path.exists(p): continue
+    for s in json.load(open(p)).get('scenes', []):
+        fl = ((s.get('extra') or {}).get('flings') or [])
+        if fl: first.append(fl[0]); later += fl[1:]
+def agg(xs, k): return [x[k] for x in xs if x.get(k) is not None]
+def med(xs): return round(st.median(xs), 2) if xs else None
+print(f"entry {label}: {len(first)} cold starts")
+for name, xs in (('first fling', first), ('later flings', later)):
+    print(f"  {name:<13} frames/1.5s {med(agg(xs,'frames'))}  cpu p50 {med(agg(xs,'cpu_p50_ms'))}  cpu p90 {med(agg(xs,'cpu_p90_ms'))}"
+          f"  cpu max {med(agg(xs,'cpu_max_ms'))} ms  over a period {med(agg(xs,'cpu_over_period'))}  long gaps {med(agg(xs,'long_gaps'))}  missed vsyncs {med(agg(xs,'missed_vsyncs'))}   (medians)")
+ENTRYPY
+}
+
 launch_test() {
   local n="${1:-10}" label="${2:-launch-$(date +%Y%m%d-%H%M%S)}" kind i t root raw=""
   "$ADB" get-state >/dev/null
@@ -617,6 +648,7 @@ for s in d.get('scenes', []):
 EOF
     exit $?;;
   launch) shift; launch_test "$@"; exit $?;;
+  entry) shift; entry_test "$@"; exit $?;;
   soak) shift; exec "$HERE/soak.sh" "$@";;
   parity) shift; exec python3 -I "$HERE/parity.py" "$@";;
   storage) "$ADB" get-state >/dev/null
@@ -867,6 +899,17 @@ PYEOF
 wait_log() {  # pattern timeout_s
   local k; for ((k = 0; k < $2 * 5; k++)); do grep -qF "$1" "$LOG" 2>/dev/null && return 0; sleep 0.2; done; return 1
 }
+entry_driver() {  # flings after the cold start, 1.8 s apart, like a person swiping a fresh app
+  local wh w h k
+  wh="$("$ADB" shell wm size | tr -d '\r' | awk -F'[ x]' '/size/{w=$(NF-1); h=$NF} END{print w, h}')"; read -r w h <<<"$wh"
+  wait_log "START label=$LABEL run=$RUNID scene=entry" 60 || return 0
+  sleep "${ENTRY_FIRST_S:-1.5}"
+  for k in 1 2 3; do
+    if [ $((k % 2)) = 1 ]; then "$ADB" shell input swipe $((w / 2)) $((h * 3 / 4)) $((w / 2)) $((h / 4)) 150 >/dev/null 2>&1 || true
+    else "$ADB" shell input swipe $((w / 2)) $((h / 4)) $((w / 2)) $((h * 3 / 4)) 150 >/dev/null 2>&1 || true; fi
+    sleep 1.8
+  done
+}
 touch_driver() {  # injected swipes over the middle of the screen, then one tap after the idle phase
   local wh w h end
   wh="$("$ADB" shell wm size | tr -d '\r' | awk -F'[ x]' '/size/{w=$(NF-1); h=$NF} END{print w, h}')"; read -r w h <<<"$wh"
@@ -922,7 +965,7 @@ for ((i = 0; i < TIMEOUT; i++)); do
   for sc in $(grep -F "START label=$LABEL run=$RUNID scene=" "$LOG" 2>/dev/null | sed 's/.* scene=\([a-z-]*\).*/\1/' | tr -d '\r'); do
     case "$DSEEN" in *",$sc,"*) continue;; esac; DSEEN="$DSEEN$sc,"
     case "$sc" in touch) [ "$GUIDED" = 0 ] && { touch_driver & MPIDS+=($!); };; wake) wake_driver & MPIDS+=($!);;
-                  io) io_driver & MPIDS+=($!);; audio) mic_driver & MPIDS+=($!);; esac
+                  entry) entry_driver & MPIDS+=($!);; io) io_driver & MPIDS+=($!);; audio) mic_driver & MPIDS+=($!);; esac
   done
   if [ "$MOTION" = 1 ]; then
     for sc in $(grep -F "START label=$LABEL run=$RUNID scene=" "$LOG" 2>/dev/null | sed 's/.* scene=\([a-z-]*\).*/\1/' | tr -d '\r'); do

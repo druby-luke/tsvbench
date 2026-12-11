@@ -86,6 +86,11 @@ abstract class SceneActivity extends Activity implements Choreographer.FrameCall
     /** False for scenes that don't measure smoothness: frame stats are left out of the result. */
     protected boolean frameMetrics() { return true; }
 
+    /** Keep every frame's numbers (windowStats and frames_raw). */
+    protected boolean keepRawFrames() { return false; }
+
+    protected final FrameCollector frames() { return collector; }
+
     /** Extras to keep when the scene fails or times out (e.g. which step got stuck). */
     protected JSONObject failureExtras() { return new JSONObject(); }
 
@@ -106,7 +111,7 @@ abstract class SceneActivity extends Activity implements Choreographer.FrameCall
         warmupMs = getIntent().getIntExtra(Bench.EXTRA_WARMUP_MS, 2000);
         durationMs = getIntent().getIntExtra(Bench.EXTRA_DURATION_MS, 15000);
         tailMs = getIntent().getIntExtra(Bench.EXTRA_TAIL_MS, 0);
-        collector.setKeepRaw(getIntent().getBooleanExtra(Bench.EXTRA_RAW_FRAMES, false));
+        collector.setKeepRaw(keepRawFrames() || getIntent().getBooleanExtra(Bench.EXTRA_RAW_FRAMES, false));
         applyOrientation(this, getIntent().getStringExtra(Bench.EXTRA_ORIENTATION));
         Display d = Compat.display(this);
         if (d != null && d.getRefreshRate() > 1f) {

@@ -61,6 +61,8 @@ final class Bench {
         new Scene("memory", "Memory pressure", MemorySceneActivity.class, false),
         // Not a smoothness scene: still scaling/crop cases for a display CRC check.
         new Scene("tiles", "Still scaled tiles (CRC)", TilesSceneActivity.class, false),
+        // Not a smoothness scene: first flings after a cold start (needs the runner: run-tsvbench.sh entry).
+        new Scene("entry", "Entry / first fling", EntrySceneActivity.class, false),
         // Not a smoothness scene: offscreen OpenGL ES microbenchmarks (draw overhead, fill, upload, FBO switch).
         new Scene("glbench", "OpenGL microbench (offscreen)", GlBenchSceneActivity.class, false),
         // Not a smoothness scene: raw CPU, memory bandwidth and DRAM latency numbers.
