@@ -75,6 +75,35 @@ final class Compat {
         return SDK >= 31 ? Api31.deadline(fm) : -1;
     }
 
+    /** FrameMetrics.FRAME_TIMELINE_VSYNC_ID (31+), or -1. */
+    static long timelineId(FrameMetrics fm) {
+        return SDK >= 31 ? Api31.timelineId(fm) : -1;
+    }
+
+    interface JankSink { void on(long vsyncId, int type); }
+
+    interface JankHandle {
+        void flush();
+        void removeAfter(long vsyncId);
+    }
+
+    /**
+     * SurfaceFlinger's per-frame jank classification for this window (API 36+: AttachedSurfaceControl
+     * .registerOnJankDataListener). Returns null where the release or the window does not offer it. Delivery is
+     * batched; call flush() before reading. Bits of `type` (JANK_*): see jankBits().
+     */
+    static JankHandle jankListen(Window w, android.os.Handler h, JankSink sink) {
+        if (SDK < 36) return null;
+        try {
+            return Api36.listen(w, h, sink);
+        } catch (Throwable t) {
+            return null;
+        }
+    }
+
+    /** {JANK_NONE, JANK_APPLICATION, JANK_COMPOSER, JANK_OTHER} (API 36+; else zeros). */
+    static int[] jankBits() { return SDK >= 36 ? Api36.bits() : new int[4]; }
+
     /** FrameMetrics.GPU_DURATION (31+), or -1 when the release does not report it. */
     static long gpuDuration(FrameMetrics fm) {
         return SDK >= 31 ? Api31.gpu(fm) : -1;
@@ -135,6 +164,28 @@ final class Compat {
         static long deadline(FrameMetrics fm) { return fm.getMetric(FrameMetrics.DEADLINE); }
 
         static long gpu(FrameMetrics fm) { return fm.getMetric(FrameMetrics.GPU_DURATION); }
+
+        static long timelineId(FrameMetrics fm) { return fm.getMetric(FrameMetrics.FRAME_TIMELINE_VSYNC_ID); }
+    }
+
+    private static final class Api36 {
+        static int[] bits() {
+            return new int[]{android.view.SurfaceControl.JankData.JANK_NONE, android.view.SurfaceControl.JankData.JANK_APPLICATION,
+                    android.view.SurfaceControl.JankData.JANK_COMPOSER, android.view.SurfaceControl.JankData.JANK_OTHER};
+        }
+
+        static JankHandle listen(Window w, android.os.Handler h, JankSink sink) {
+            android.view.AttachedSurfaceControl asc = w.getRootSurfaceControl();
+            if (asc == null) return null;
+            final android.view.SurfaceControl.OnJankDataListenerRegistration reg = asc.registerOnJankDataListener(h::post,
+                    list -> {
+                        for (android.view.SurfaceControl.JankData d : list) sink.on(d.getVsyncId(), d.getJankType());
+                    });
+            return new JankHandle() {
+                @Override public void flush() { reg.flush(); }
+                @Override public void removeAfter(long id) { reg.removeAfter(id); }
+            };
+        }
     }
 
     private static final class Api33 {

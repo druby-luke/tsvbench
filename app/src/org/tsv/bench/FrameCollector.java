@@ -47,6 +47,10 @@ final class FrameCollector implements Window.OnFrameMetricsAvailableListener, Ch
     private final Stats.FloatList rawCpu = new Stats.FloatList();
     private final Stats.FloatList rawGpu = new Stats.FloatList();
     private volatile boolean keepRaw;
+    // SurfaceFlinger jank classification (API 36+), per frame keyed by vsync id; guarded by this.
+    private Compat.JankHandle jankHandle;
+    private final java.util.HashMap<Long, Integer> jankTypes = new java.util.HashMap<>();
+    private long firstId = Long.MAX_VALUE, lastId = -1;
     private long rawBase;
     private final Stats.FloatList cpuOver = new Stats.FloatList();  // UI+RT work minus one period (signed)
     private final Stats.FloatList dlOver = new Stats.FloatList();   // TOTAL_DURATION minus deadline (signed)
@@ -94,6 +98,9 @@ final class FrameCollector implements Window.OnFrameMetricsAvailableListener, Ch
             droppedReports = unknownGaps = 0;
         }
         vsyncs.clear();
+        synchronized (this) { jankTypes.clear(); firstId = Long.MAX_VALUE; lastId = -1; }
+        if (jankHandle == null && window != null && handler != null)
+            jankHandle = Compat.jankListen(window, handler, (id, type) -> { synchronized (FrameCollector.this) { jankTypes.put(id, type); } });
         startNs = System.nanoTime();
         measuring = true;
     }
@@ -101,6 +108,9 @@ final class FrameCollector implements Window.OnFrameMetricsAvailableListener, Ch
     void stop() {
         measuring = false;
         stopNs = System.nanoTime();
+        if (jankHandle != null) {
+            try { jankHandle.flush(); } catch (Throwable ignored) { }
+        }
     }
 
     boolean isMeasuring() { return measuring; }
@@ -133,6 +143,8 @@ final class FrameCollector implements Window.OnFrameMetricsAvailableListener, Ch
         float p = periodMs;
         synchronized (this) {
             frames++;
+            long tid = Compat.timelineId(fm);
+            if (tid > 0) { if (tid < firstId) firstId = tid; if (tid > lastId) lastId = tid; }
             latency.add(ms(totalNs));
             long gpuNs = Compat.gpuDuration(fm);
             if (gpuNs >= 0) gpu.add(ms(gpuNs));
@@ -178,6 +190,38 @@ final class FrameCollector implements Window.OnFrameMetricsAvailableListener, Ch
         }
     }
 
+    /** SurfaceFlinger's classification of the frames of this window (API 36+), or {"available": false}. */
+    private JSONObject jankResult() throws JSONException {
+        JSONObject j = new JSONObject();
+        if (jankHandle == null) { j.put("available", false); return j; }
+        try { jankHandle.flush(); } catch (Throwable ignored) { }
+        try { Thread.sleep(200); } catch (InterruptedException ignored) { }   // delivery is batched on our handler thread
+        int[] bits = Compat.jankBits();
+        int n = 0, app = 0, comp = 0, other = 0, any = 0;
+        synchronized (this) {
+            for (java.util.Map.Entry<Long, Integer> e : jankTypes.entrySet()) {
+                long id = e.getKey();
+                if (id < firstId || id > lastId) continue;
+                int ty = e.getValue();
+                n++;
+                if ((ty & bits[1]) != 0) app++;
+                if ((ty & bits[2]) != 0) comp++;
+                if ((ty & bits[3]) != 0) other++;
+                if (ty != bits[0]) any++;
+            }
+        }
+        try { jankHandle.removeAfter(lastId); } catch (Throwable ignored) { }
+        jankHandle = null;
+        j.put("available", true);
+        j.put("frames", n);
+        j.put("jank_any", any);
+        j.put("jank_app", app);
+        j.put("jank_composer", comp);
+        j.put("jank_other", other);
+        Stats.put(j, "jank_any_pct", n > 0 ? 100.0 * any / n : Double.NaN);
+        return j;
+    }
+
     /** Builds the per-scene result. */
     JSONObject result() throws JSONException {
         float p = periodMs;
@@ -218,6 +262,7 @@ final class FrameCollector implements Window.OnFrameMetricsAvailableListener, Ch
         o.put("latency_ms", Stats.summary(lat));
         o.put("fm_dropped_reports", dr);
         o.put("fm_unknown_gaps", ug);
+        o.put("jankdata", jankResult());
         if (keepRaw) {
             org.json.JSONArray rows = new org.json.JSONArray();
             float[] rt, rto, rc, rg;

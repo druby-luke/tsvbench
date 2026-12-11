@@ -79,6 +79,9 @@ def m(s, key):
     if key == 'deadline': return g(s, 'over_deadline_pct')
     if key == 'miss': return g(s, 'frame_gaps_missed_vsyncs')
     if key == 'mainmiss': return g(s, 'choreographer.missed_vsyncs')
+    if key == 'jdany': return g(s, 'jankdata.jank_any_pct')
+    if key == 'jdapp': return g(s, 'jankdata.jank_app')
+    if key == 'jdcomp': return g(s, 'jankdata.jank_composer')
     if key.startswith('cpuov'): return g(s, 'cpu_overrun_ms.' + key[5:]) if v2 else None
     if key.startswith('dlov'): return g(s, 'deadline_overrun_ms.' + key[4:]) if v2 else None
     if key.startswith('iv'): return g(s, 'frame_interval_ms.' + key[2:]) if v2 else None
@@ -141,6 +144,9 @@ if rows:
     if ver(d) < 2:
         print("  (v1 file: jank%, interval and cpu are not available; '-' shown)")
 for s in d.get('scenes', []):
+    jd = s.get('jankdata') or {}
+    if jd.get('available') and jd.get('jank_any'):
+        print(f"  SF jank {s.get('scene')}: {jd.get('jank_any')} of {jd.get('frames')} frames ({f(jd.get('jank_any_pct'))} %): app {jd.get('jank_app')}, composer {jd.get('jank_composer')}, other {jd.get('jank_other')}")
     e = s.get('extra') or {}
     if e.get('kind') == 'touch':
         print(f"  touch{' (injected: lower bound)' if e.get('injected') else ''}: report rate {f(e.get('report_rate_hz'))} Hz"
@@ -292,7 +298,7 @@ import os
 NOISE = float(os.environ.get('COMPARE_NOISE_PCT', '3'))
 # (label, key, lower_is_better)
 metrics = [('fps', 'fps', False), ('jank %', 'jank', True), ('gap jank %', 'gapjank', True),
-    ('deadline-late %', 'deadline', True), ('missed vsyncs', 'miss', True),
+    ('deadline-late %', 'deadline', True), ('SF jank %', 'jdany', True), ('SF jank app', 'jdapp', True), ('SF jank composer', 'jdcomp', True), ('missed vsyncs', 'miss', True),
     ('main-thr missed', 'mainmiss', True),
     ('interval p50', 'ivp50', True), ('interval p90', 'ivp90', True), ('interval p99', 'ivp99', True),
     ('cpu p50', 'cpup50', True), ('cpu p90', 'cpup90', True),
