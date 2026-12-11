@@ -77,6 +77,8 @@ def m(s, key):
     if key == 'deadline': return g(s, 'over_deadline_pct')
     if key == 'miss': return g(s, 'frame_gaps_missed_vsyncs')
     if key == 'mainmiss': return g(s, 'choreographer.missed_vsyncs')
+    if key.startswith('cpuov'): return g(s, 'cpu_overrun_ms.' + key[5:]) if v2 else None
+    if key.startswith('dlov'): return g(s, 'deadline_overrun_ms.' + key[4:]) if v2 else None
     if key.startswith('iv'): return g(s, 'frame_interval_ms.' + key[2:]) if v2 else None
     if key.startswith('cpu'): return g(s, 'cpu_ms.' + key[3:]) if v2 else None
     if key.startswith('gpu'): return g(s, 'gpu_ms.' + key[3:])
@@ -284,12 +286,16 @@ compare() {
 py "$1" "$2" <<EOF
 $PYLIB
 a, b = (json.load(open(p)) for p in sys.argv[1:3])
+import os
+NOISE = float(os.environ.get('COMPARE_NOISE_PCT', '3'))
 # (label, key, lower_is_better)
 metrics = [('fps', 'fps', False), ('jank %', 'jank', True), ('gap jank %', 'gapjank', True),
     ('deadline-late %', 'deadline', True), ('missed vsyncs', 'miss', True),
     ('main-thr missed', 'mainmiss', True),
     ('interval p50', 'ivp50', True), ('interval p90', 'ivp90', True), ('interval p99', 'ivp99', True),
     ('cpu p50', 'cpup50', True), ('cpu p90', 'cpup90', True),
+    ('cpu overrun p50', 'cpuovp50', True), ('cpu overrun p90', 'cpuovp90', True), ('cpu overrun p99', 'cpuovp99', True),
+    ('dl overrun p50', 'dlovp50', True), ('dl overrun p99', 'dlovp99', True),
     ('gpu p50', 'gpup50', True), ('gpu p90', 'gpup90', True),
     ('latency p50 *', 'latp50', True), ('latency p99 *', 'latp99', True),
     ('rAF fps', 'extra.raf.fps', False), ('rAF p50', 'extra.raf.p50', True), ('rAF p90', 'extra.raf.p90', True),
@@ -312,6 +318,7 @@ metrics = [('fps', 'fps', False), ('jank %', 'jank', True), ('gap jank %', 'gapj
 for side, d in (('A', a), ('B', b)):
     print(f"{side} = {d.get('label')}  ({d.get('build', {}).get('display')}, format v{d.get('version', 1)})")
 print("* latency = intended vsync -> GPU done, includes pipelining; NOT a jank measure. '-' = not in that file.")
+print(f"overrun = signed ms over the budget (cpu: UI+render work minus one refresh period; dl: total minus the frame deadline, API 31+): negative = headroom. '~' = change inside the noise band ({NOISE:g} %, env COMPARE_NOISE_PCT); better/worse only outside it.")
 sa = {s.get('scene'): s for s in a.get('scenes', [])}
 sb = {s.get('scene'): s for s in b.get('scenes', [])}
 order = [s for s in sa] + [s for s in sb if s not in sa]
@@ -325,7 +332,9 @@ for sc in order:
         if va is not None and vb is not None:
             dd = vb - va
             pct = f'{100*dd/va:+.0f}%' if va else ''
-            mark = '' if abs(dd) < 1e-9 or lower is None else ('  better' if (dd < 0) == lower else '  worse')
+            # a verdict only above the noise band (COMPARE_NOISE_PCT, default 3 % relative and 0.2 absolute, 1 point for % metrics); "~" = inside it
+            rel = abs(dd) / max(abs(va), abs(vb), 1e-9)
+            mark = '' if abs(dd) < 1e-9 or lower is None else ('  ~' if rel < NOISE / 100 or abs(dd) < (1.0 if '%' in name else 0.2) else ('  better' if (dd < 0) == lower else '  worse'))
             print(f"  {name:<17}{f(va):>9}{f(vb):>9}{dd:>+9.1f}{pct:>8}{mark}")
         else:
             print(f"  {name:<17}{f(va):>9}{f(vb):>9}")

@@ -522,6 +522,11 @@ Other numbers:
   (`render_thread_ms`). Swap buffers is kept separate (`swap_ms`) because it includes
   blocking waits for a free buffer and GPU fences (back-pressure), not work.
 - **gpu** (`gpu_ms`): `GPU_DURATION`.
+- **overrun** (`cpu_overrun_ms`, `deadline_overrun_ms`): signed headroom per frame. `cpu_overrun_ms` is the CPU work
+  minus one refresh period; `deadline_overrun_ms` is TOTAL_DURATION minus the frame deadline (API 31+ only). Negative
+  means headroom. A scene at the 60 fps ceiling shows no fps or jank change, but its overrun percentiles still move,
+  so use these to see small gains (p90 and p99 are the tail). `compare` marks a change inside the noise band
+  (3 % relative and 0.2 absolute, 1 point for % metrics; env `COMPARE_NOISE_PCT`) with `~` instead of better/worse.
 - **choreographer** (`choreographer.missed_vsyncs`, "main-thr missed" in `compare`): missed
   vsyncs seen by the main thread's Choreographer callbacks (main-thread stalls,
   RenderThread back-pressure).

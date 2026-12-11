@@ -42,6 +42,8 @@ final class FrameCollector implements Window.OnFrameMetricsAvailableListener, Ch
     private final Stats.FloatList swap = new Stats.FloatList();    // swap buffers (includes waits)
     private final Stats.FloatList draw = new Stats.FloatList();
     private final Stats.FloatList sync = new Stats.FloatList();
+    private final Stats.FloatList cpuOver = new Stats.FloatList();  // UI+RT work minus one period (signed)
+    private final Stats.FloatList dlOver = new Stats.FloatList();   // TOTAL_DURATION minus deadline (signed)
     private final Stats.FloatList interval = new Stats.FloatList(); // vsync gap between produced frames
     private long lastVsync;
     private int frames, jankFrames, gapJank, deadlineJank, deadlineKnown, missedVsyncs, longGaps;
@@ -77,7 +79,7 @@ final class FrameCollector implements Window.OnFrameMetricsAvailableListener, Ch
     void start() {
         synchronized (this) {
             latency.clear(); gpu.clear(); cpu.clear(); uiT.clear(); rtT.clear(); swap.clear();
-            draw.clear(); sync.clear(); interval.clear();
+            draw.clear(); sync.clear(); interval.clear(); cpuOver.clear(); dlOver.clear();
             lastVsync = 0;
             frames = jankFrames = gapJank = deadlineJank = deadlineKnown = missedVsyncs = longGaps = 0;
             droppedReports = unknownGaps = 0;
@@ -128,6 +130,8 @@ final class FrameCollector implements Window.OnFrameMetricsAvailableListener, Ch
             uiT.add(ms(uiNs));
             rtT.add(ms(rtNs));
             cpu.add(ms(uiNs + rtNs));
+            cpuOver.add(ms(uiNs + rtNs) - p);
+            if (deadline > 0) dlOver.add(ms(totalNs - deadline));
             swap.add(ms(fm.getMetric(FrameMetrics.SWAP_BUFFERS_DURATION)));
             draw.add(ms(fm.getMetric(FrameMetrics.DRAW_DURATION)));
             sync.add(ms(fm.getMetric(FrameMetrics.SYNC_DURATION)));
@@ -164,13 +168,14 @@ final class FrameCollector implements Window.OnFrameMetricsAvailableListener, Ch
         JSONObject o = new JSONObject();
         float seconds = (stopNs - startNs) / 1e9f;
         int n, jf, gj, dj, dk, mv, lg, dr, ug;
-        float[] lat, g, c, u, r, sw, d, s, iv;
+        float[] lat, g, c, u, r, sw, d, s, iv, co, dlo;
         synchronized (this) {
             n = frames; jf = jankFrames; gj = gapJank; dj = deadlineJank; dk = deadlineKnown;
             mv = missedVsyncs; lg = longGaps; dr = droppedReports; ug = unknownGaps;
             lat = latency.sorted(); g = gpu.sorted(); c = cpu.sorted(); u = uiT.sorted();
             r = rtT.sorted(); sw = swap.sorted(); d = draw.sorted(); s = sync.sorted();
             iv = interval.sorted();
+            co = cpuOver.sorted(); dlo = dlOver.sorted();
         }
         Stats.put(o, "seconds", seconds);
         o.put("frames", n);
@@ -186,6 +191,8 @@ final class FrameCollector implements Window.OnFrameMetricsAvailableListener, Ch
         o.put("frame_gaps_missed_vsyncs", mv);
         o.put("frame_interval_ms", Stats.summary(iv));
         o.put("cpu_ms", Stats.summary(c));
+        o.put("cpu_overrun_ms", Stats.summary(co));
+        if (dlo.length > 0) o.put("deadline_overrun_ms", Stats.summary(dlo));
         o.put("ui_thread_ms", Stats.summary(u));
         o.put("render_thread_ms", Stats.summary(r));
         o.put("gpu_ms", Stats.summary(g));
