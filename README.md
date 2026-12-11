@@ -112,6 +112,7 @@ Optional extras:
 | `--es web_css_b64 <base64 CSS>` (runner: `--web-css CSS`) | style sheet appended to the page of the `web` and `webgl` scenes, to A/B page features (for example `*{animation:none!important}`); stored as `extra.web_css` | none |
 | `--ei duration 15` | measured seconds per scene | 15 |
 | `--ei warmup 2` | warm-up seconds per scene (not counted) | 2 |
+| runner only: `--compile FILTER|none` | compile the app with this filter (`pm compile -m`) before the run so background dexopt cannot move it; recorded in `env.runner.dexopt` | speed |
 | `--es orientation portrait\|landscape\|any` | requested orientation | `portrait` |
 | `--ez overlay true` | live fps / missed-vsync overlay, updated once per second | off |
 | `--ez guided true` | brightness: guided test (a person follows the steps on screen, about 1 min, `duration` is ignored) | passive |

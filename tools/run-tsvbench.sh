@@ -28,6 +28,7 @@
 #   run-tsvbench.sh launch [repeats] [label]   start times of the same APK: empty activity cold/warm, main cold
 #   run-tsvbench.sh precheck <a.json> <b.json>   warn when two runs had different conditions (animation scales,
 #                                  brightness, display, refresh, orientation, WebView major, Kiosk Satellite)
+#       --compile FILTER|none: compile the app with this filter before the run (default speed; none = leave it).
 #       Every run samples the system once per second from the host (CPU/GPU clocks, GPU busy where the
 #       driver exposes it, cpuidle entries, temperatures, MemAvailable) into "sys" in the JSON and per scene;
 #       --no-sampler switches that off, --require-same <other.json> runs precheck against an earlier run.
@@ -605,7 +606,7 @@ esac
 
 LABEL="$1"; shift
 [[ "$LABEL" =~ ^[A-Za-z0-9._-]+$ ]] || { echo "label must be [A-Za-z0-9._-]+" >&2; exit 2; }
-APP=""; AMARGS=(); INSTALL=1; SCENES=""; DUR=15; WARM=2; GUIDED=0; MOTION=0; SPIT=10
+COMPILE=speed; APP=""; AMARGS=(); INSTALL=1; SCENES=""; DUR=15; WARM=2; GUIDED=0; MOTION=0; SPIT=10
 MEM_BASE=10; MEM_HOLD=30; MEM_REL=10; SAMPLER=1; REQSAME=""; WAKE_N=5; WAKE_WAIT=30
 while [ $# -gt 0 ]; do
   case "$1" in
@@ -636,6 +637,7 @@ while [ $# -gt 0 ]; do
     --wake-repeats) WAKE_N="$2"; shift 2;;
     --wake-wait) WAKE_WAIT="$2"; shift 2;;
     --require-same) REQSAME="$2"; shift 2;;
+    --compile) COMPILE="$2"; shift 2;;
     --motion-check) MOTION=1; AMARGS+=(--ei tail_ms 6000); shift;;
     --sp-iterations) AMARGS+=(--ei sp_iterations "$2"); SPIT="$2"; shift 2;;
     --app) [ "$2" = flutter ] || { echo "unknown app $2" >&2; exit 2; }; APP=flutter; PKG=org.tsv.bench.flutter; shift 2;;
@@ -678,6 +680,11 @@ TMP="$(mktemp "$OUTDIR/.$LABEL.XXXXXX.json")"
 if [ "$INSTALL" = 1 ]; then
   [ -n "$APK" ] && [ -f "$APK" ] || { echo "APK not found: ${APK:-none} (set APK=/path/to/TsvBench.apk or use --no-install)" >&2; exit 1; }
   "$ADB" install -r "$APK"
+fi
+# Pin the app's compiler filter (background dexopt may otherwise move it from speed to speed-profile or back between
+# runs); the filter in force is recorded in env.runner.dexopt. --compile none leaves it as it is.
+if [ "$COMPILE" != none ]; then
+  "$ADB" shell "pm compile -m $COMPILE -f $PKG" >/dev/null 2>&1 || echo "pm compile -m $COMPILE failed (filter not pinned)" >&2
 fi
 # Files pushed under adb root belong to root and carry a generic SELinux label, so the app gets EACCES on them
 # (Android 11+: app storage has the app's own user and MLS categories). Hand them over: owner from the app's
