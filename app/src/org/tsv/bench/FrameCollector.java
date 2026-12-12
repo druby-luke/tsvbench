@@ -53,7 +53,7 @@ final class FrameCollector implements Window.OnFrameMetricsAvailableListener, Ch
     private long firstId = Long.MAX_VALUE, lastId = -1;
     private long rawBase;
     private final Stats.LongList rawVs = new Stats.LongList();
-    private final Stats.FloatList cpuOver = new Stats.FloatList();  // UI+RT work minus one period (signed)
+    private final Stats.FloatList cpuOver = new Stats.FloatList();  // UI thread + sync minus one period (signed); no command issue, it includes buffer waits
     private final Stats.FloatList dlOver = new Stats.FloatList();   // TOTAL_DURATION minus deadline (signed)
     private final Stats.FloatList interval = new Stats.FloatList(); // vsync gap between produced frames
     private long lastVsync;
@@ -152,7 +152,7 @@ final class FrameCollector implements Window.OnFrameMetricsAvailableListener, Ch
             uiT.add(ms(uiNs));
             rtT.add(ms(rtNs));
             cpu.add(ms(uiNs + rtNs));
-            cpuOver.add(ms(uiNs + rtNs) - p);
+            cpuOver.add(ms(uiNs + fm.getMetric(FrameMetrics.SYNC_DURATION)) - p);
             if (keepRaw) {
                 if (rawBase == 0) rawBase = vsync;
                 rawVs.add(vsync);
@@ -284,7 +284,7 @@ final class FrameCollector implements Window.OnFrameMetricsAvailableListener, Ch
         o.put("frame_gaps_missed_vsyncs", mv);
         o.put("frame_interval_ms", Stats.summary(iv));
         o.put("cpu_ms", Stats.summary(c));
-        o.put("cpu_overrun_ms", Stats.summary(co));
+        o.put("work_overrun_ms", Stats.summary(co));
         if (dlo.length > 0) o.put("deadline_overrun_ms", Stats.summary(dlo));
         o.put("ui_thread_ms", Stats.summary(u));
         o.put("render_thread_ms", Stats.summary(r));

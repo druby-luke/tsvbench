@@ -531,7 +531,8 @@ Other numbers:
 - **frame interval** (`frame_interval_ms` p50/p90/p99/max): time between consecutive
   produced frames, which is what you see as smoothness. A perfect 60 Hz run has
   p50 = p99 = 16.7.
-- **cpu** (`cpu_ms`): UI thread plus RenderThread work per frame: input, animation,
+- **cpu** (`cpu_ms`): UI thread plus RenderThread time per frame (the command-issue part includes waiting for a free buffer, so it
+  moves with the buffer-queue depth, 3-4x between runs at identical fps and jank; do not read it as work): input, animation,
   measure/layout and draw (`ui_thread_ms`) plus sync and command issue
   (`render_thread_ms`). Swap buffers is kept separate (`swap_ms`) because it includes
   blocking waits for a free buffer and GPU fences (back-pressure), not work.
@@ -541,8 +542,9 @@ Other numbers:
   `jank_composer`, `jank_other`, `jank_any_pct`. It sees the presented frame, so it separates app from composer
   misses without perfetto. Not available before API 36 (`available: false`); SurfaceView and video content are not
   in the app window's data.
-- **overrun** (`cpu_overrun_ms`, `deadline_overrun_ms`): signed headroom per frame. `cpu_overrun_ms` is the CPU work
-  minus one refresh period; `deadline_overrun_ms` is TOTAL_DURATION minus the frame deadline (API 31+ only). Negative
+- **overrun** (`work_overrun_ms`, `deadline_overrun_ms`): signed headroom per frame. `work_overrun_ms` is UI thread plus
+  sync time minus one refresh period (the render thread's command issue is left out: it includes the wait for a free
+  buffer, which depends on how many frames are in flight and flips between runs, see `cpu_ms`); `deadline_overrun_ms` is TOTAL_DURATION minus the frame deadline (API 31+ only). Negative
   means headroom. A scene at the 60 fps ceiling shows no fps or jank change, but its overrun percentiles still move,
   so use these to see small gains (p90 and p99 are the tail). `compare` marks a change inside the noise band
   (3 % relative and 0.2 absolute, 1 point for % metrics; env `COMPARE_NOISE_PCT`) with `~` instead of better/worse.

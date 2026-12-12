@@ -82,7 +82,7 @@ def m(s, key):
     if key == 'jdany': return g(s, 'jankdata.jank_any_pct')
     if key == 'jdapp': return g(s, 'jankdata.jank_app')
     if key == 'jdcomp': return g(s, 'jankdata.jank_composer')
-    if key.startswith('cpuov'): return g(s, 'cpu_overrun_ms.' + key[5:]) if v2 else None
+    if key.startswith('wov'): return g(s, 'work_overrun_ms.' + key[3:]) if v2 else None
     if key.startswith('dlov'): return g(s, 'deadline_overrun_ms.' + key[4:]) if v2 else None
     if key.startswith('iv'): return g(s, 'frame_interval_ms.' + key[2:]) if v2 else None
     if key.startswith('cpu'): return g(s, 'cpu_ms.' + key[3:]) if v2 else None
@@ -311,7 +311,7 @@ metrics = [('fps', 'fps', False), ('jank %', 'jank', True), ('gap jank %', 'gapj
     ('main-thr missed', 'mainmiss', True),
     ('interval p50', 'ivp50', True), ('interval p90', 'ivp90', True), ('interval p99', 'ivp99', True),
     ('cpu p50', 'cpup50', True), ('cpu p90', 'cpup90', True),
-    ('cpu overrun p50', 'cpuovp50', True), ('cpu overrun p90', 'cpuovp90', True), ('cpu overrun p99', 'cpuovp99', True),
+    ('work overrun p50', 'wovp50', True), ('work overrun p90', 'wovp90', True), ('work overrun p99', 'wovp99', True),
     ('dl overrun p50', 'dlovp50', True), ('dl overrun p99', 'dlovp99', True),
     ('gpu p50', 'gpup50', True), ('gpu p90', 'gpup90', True),
     ('latency p50 *', 'latp50', True), ('latency p99 *', 'latp99', True),
@@ -337,7 +337,7 @@ metrics = [('fps', 'fps', False), ('jank %', 'jank', True), ('gap jank %', 'gapj
 for side, d in (('A', a), ('B', b)):
     print(f"{side} = {d.get('label')}  ({d.get('build', {}).get('display')}, format v{d.get('version', 1)})")
 print("* latency = intended vsync -> GPU done, includes pipelining; NOT a jank measure. '-' = not in that file.")
-print(f"overrun = signed ms over the budget (cpu: UI+render work minus one refresh period; dl: total minus the frame deadline, API 31+): negative = headroom. '~' = change inside the noise band ({NOISE:g} %, env COMPARE_NOISE_PCT); better/worse only outside it.")
+print(f"overrun = signed ms over the budget (work: UI thread + sync minus one refresh period, without command issue because that includes waiting for a free buffer; dl: total minus the frame deadline, API 31+): negative = headroom. '~' = change inside the noise band ({NOISE:g} %, env COMPARE_NOISE_PCT); better/worse only outside it.")
 sa = {s.get('scene'): s for s in a.get('scenes', [])}
 sb = {s.get('scene'): s for s in b.get('scenes', [])}
 order = [s for s in sa] + [s for s in sb if s not in sa]
