@@ -13,7 +13,8 @@ public class HaDashSceneActivity extends WebSceneActivity {
     protected String pageUrl() {
         int scroll = getIntent().getIntExtra("hadash_scroll", 300);
         int glass = getIntent().getIntExtra("hadash_glass", 1);
+        int fixed = getIntent().getIntExtra("hadash_fixed", 0);
         return "file:///android_asset/hadash.html?scroll=" + Math.max(0, Math.min(scroll, 3000))
-                + "&glass=" + (glass != 0 ? 1 : 0);
+                + "&glass=" + (glass != 0 ? 1 : 0) + "&fixed=" + (fixed != 0 ? 1 : 0);
     }
 }

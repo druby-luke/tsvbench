@@ -48,6 +48,15 @@
   'use strict';
   var Q = new URLSearchParams(location.search);
   var SCROLL = Q.has('scroll') ? +Q.get('scroll') : 300;
+  // wb-42 (card #42): fixed=1 -> fixed workload per frame (one push batch per rAF, scroll advances a
+  // fixed px/frame) so a slower build does not silently do less work per frame.
+  // calm=1 -> static view, no ambient 250 ms pushes (used by the idleupd scene).
+  // idleupd=1 -> scripted single updates at gaps [0.2,1,3,10,30] s, 4x each; per update the
+  // update->rAF latency and frames-per-update are measured and reported.
+  var FIXED = Q.has('fixed') ? +Q.get('fixed') : 0;
+  var CALM = Q.has('calm') ? +Q.get('calm') : 0;
+  var IDLEUPD = Q.has('idleupd') ? +Q.get('idleupd') : 0;
+  if (CALM || IDLEUPD) SCROLL = 0;
   if (Q.get('glass') !== '0') document.documentElement.classList.add('glass');
 
   // Seeded PRNG: the same sequence of states on every run.
@@ -402,7 +411,7 @@
     updCount++; updMs += dt; if (dt > updMax) updMax = dt;
   }
   for (var w = 0; w < 8; w++) push();
-  setInterval(push, 250);
+  if (!CALM && !IDLEUPD) setInterval(push, 250);
 
   var clock = document.getElementById('clock'), date = document.getElementById('date');
   function two(n) { return (n < 10 ? '0' : '') + n; }
@@ -421,11 +430,20 @@
   } catch (e) {}
 
   // Scroll: triangle path at SCROLL px/s, a function of time only (0 = static view).
-  var t0 = -1, measuring = false, last = -1, iv = [];
+  var t0 = -1, measuring = false, last = -1, iv = [], frameCount = 0, fscroll = 0;
   function frame(ts) {
     if (t0 < 0) t0 = ts;
+    frameCount++;
     if (measuring) { if (last >= 0) iv.push(Math.round((ts - last) * 100) / 100); last = ts; }
-    if (SCROLL > 0) {
+    if (FIXED) {
+      // fixed workload per frame: exactly one push batch per rAF, scroll advances SCROLL/60 px
+      push();
+      if (SCROLL > 0) {
+        var maxf = Math.max(1, document.documentElement.scrollHeight - window.innerHeight);
+        fscroll = (fscroll + SCROLL / 60) % (2 * maxf);
+        window.scrollTo(0, fscroll < maxf ? fscroll : 2 * maxf - fscroll);
+      }
+    } else if (SCROLL > 0) {
       var max = Math.max(1, document.documentElement.scrollHeight - window.innerHeight);
       var d = ((ts - t0) / 1000 * SCROLL) % (2 * max);
       window.scrollTo(0, d < max ? d : 2 * max - d);
@@ -440,14 +458,45 @@
     return n;
   }
   var u0 = 0, m0 = 0, lt0 = 0, lm0 = 0;
+  // wb-42 idleupd: scripted single updates at increasing silence gaps; per update measure
+  // upd_to_raf_ms (push -> next rAF) and frames produced by that update.
+  var idle = null;
+  function idleStep() {
+    if (!idle || idle.gi >= idle.gaps.length) return;
+    var gap = idle.gaps[idle.gi];
+    setTimeout(function () {
+      var t0 = performance.now(), f0 = frameCount;
+      push();
+      requestAnimationFrame(function (ts) {
+        (idle.samples[gap] = idle.samples[gap] || []).push(Math.round((ts - t0) * 100) / 100);
+        (idle.frames[gap] = idle.frames[gap] || []).push(frameCount - f0);
+        idle.rep++;
+        if (idle.rep >= 4) { idle.rep = 0; idle.gi++; }
+        idleStep();
+      });
+    }, gap * 1000);
+  }
+  function pct(a, q) { if (!a.length) return 0; var b = a.slice().sort(function (x, y) { return x - y; }); return b[Math.min(b.length - 1, Math.floor(q * b.length))]; }
   window.tsvStart = function () {
     iv = []; last = -1; measuring = true; u0 = updCount; m0 = updMs; updMax = 0; lt0 = longTasks; lm0 = longMs;
+    if (IDLEUPD) { idle = { gaps: [0.2, 1, 3, 10, 30], samples: {}, frames: {}, rep: 0, gi: 0 }; idleStep(); }
   };
   window.tsvStop = function () {
     measuring = false;
     var n = updCount - u0;
     TsvBenchJs.report(JSON.stringify({ iv: iv, extra: {
-      kind: 'hadash', scroll: SCROLL, glass: document.documentElement.classList.contains('glass'),
+      kind: IDLEUPD ? 'idleupd' : 'hadash', scroll: SCROLL, glass: document.documentElement.classList.contains('glass'),
+      fixed: FIXED, calm: CALM,
+      idleupd: idle ? (function () {
+        var out = {};
+        idle.gaps.forEach(function (g) {
+          var s = idle.samples[g] || [], f = idle.frames[g] || [];
+          out[g] = { n: s.length, p50: Math.round(pct(s, 0.5) * 100) / 100, p90: Math.round(pct(s, 0.9) * 100) / 100,
+                     max: s.length ? Math.round(Math.max.apply(null, s) * 100) / 100 : 0,
+                     frames_max: f.length ? Math.max.apply(null, f) : 0 };
+        });
+        return out;
+      })() : null,
       dom_nodes: countNodes(document), updates: n,
       update_ms_avg: n ? Math.round((updMs - m0) / n * 100) / 100 : 0, update_ms_max: Math.round(updMax * 100) / 100,
       long_tasks: longTasks - lt0, long_task_ms: Math.round(longMs - lm0) } }));

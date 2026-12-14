@@ -54,6 +54,8 @@ final class Bench {
         new Scene("webgl-heavy", "WebGL heavy shader (GPU load)", WebGlHeavySceneActivity.class, false),
         // Heavy smart-home dashboard (shadow DOM, SVG, live updates, blur), for driver/OS A/B tests.
         new Scene("hadash", "Heavy home dashboard", HaDashSceneActivity.class, false),
+        // wb-42: idle update latency (calm dashboard, scripted gaps); long duration, not in Run all.
+        new Scene("idleupd", "Idle dashboard update latency", IdleUpdSceneActivity.class, false),
         new Scene("video", "Video decode (H.264)", VideoSceneActivity.class),
         // Not a smoothness scene: checks the light sensor and adaptive brightness.
         new Scene("brightness", "Adaptive brightness", BrightnessSceneActivity.class, false),

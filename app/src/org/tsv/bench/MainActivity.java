@@ -146,6 +146,7 @@ public class MainActivity extends Activity {
         if (glIters > 0) memArgs.putInt("gl_iters", glIters);
         if (i.hasExtra("hadash_scroll")) memArgs.putInt("hadash_scroll", i.getIntExtra("hadash_scroll", 300));
         if (i.hasExtra("hadash_glass")) memArgs.putInt("hadash_glass", i.getIntExtra("hadash_glass", 1));
+        if (i.hasExtra("hadash_fixed")) memArgs.putInt("hadash_fixed", i.getIntExtra("hadash_fixed", 0));
         if (i.hasExtra("sp_iterations")) memArgs.putInt("sp_iterations", i.getIntExtra("sp_iterations", 10));
         if (i.hasExtra("wake_ms")) memArgs.putInt("wake_ms", i.getIntExtra("wake_ms", 0));
         if (i.hasExtra("net_host")) memArgs.putString("net_host", i.getStringExtra("net_host"));
