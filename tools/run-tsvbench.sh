@@ -15,7 +15,7 @@
 #       The memory-pressure scene also runs only when named (--scenes memory); the --mem-*,
 #       --webviews, --web-mb, --baseline, --hold and --release options set its workload.
 #       --gl-iters sets the shader loop count of the webgl scenes (default: webgl 8, webgl-heavy 24).
-#       --hadash-scroll N / --hadash-glass 0|1 set the hadash scene (named only: --scenes hadash).
+#       --hadash-scroll N / --hadash-glass 0|1 / --hadash-fixed 0|1 set the hadash scene (named only: --scenes hadash).
 #       --web-css CSS appends a style sheet to the page of the web/webgl scenes (A/B of page features).
 #       --app flutter runs the TsvBench Flutter companion app instead (scenes flist, fcards,
 #       flayers, fweb; renderer and WebView embedding per run), see flutter/README.md.
@@ -685,6 +685,7 @@ while [ $# -gt 0 ]; do
     --gl-iters) AMARGS+=(--ei gl_iters "$2"); shift 2;;
     --hadash-scroll) AMARGS+=(--ei hadash_scroll "$2"); shift 2;;
     --hadash-glass) AMARGS+=(--ei hadash_glass "$2"); shift 2;;
+    --hadash-fixed) AMARGS+=(--ei hadash_fixed "$2"); shift 2;;
     --web-css) [ -n "$2" ] && AMARGS+=(--es web_css_b64 "$(printf '%s' "$2" | base64 -w0)"); shift 2;;
     --baseline) MEM_BASE="$2"; AMARGS+=(--ei baseline_s "$2"); shift 2;;
     --hold) MEM_HOLD="$2"; AMARGS+=(--ei hold_s "$2"); shift 2;;
