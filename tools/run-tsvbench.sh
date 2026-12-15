@@ -26,6 +26,12 @@
 #   run-tsvbench.sh parity <ref-dir> <cand-dir> [--noise <aa-dir>] [--md f] [--csv f]   per metric: ref vs cand
 #                                  over several rounds, noise band and verdict (tools/parity.py)
 #   run-tsvbench.sh launch [repeats] [label]   start times of the same APK: empty activity cold/warm, main cold
+#   run-tsvbench.sh quiet-gate   readiness poll only: wait until frame production is idle (see SETTLE below)
+#   run-tsvbench.sh arm --setprop PROP=VALUE ... -- <label> [opts]   fast A/B arm: set runtime properties that
+#                                  are read at process start and restart ONLY the app (am force-stop, no stop;start),
+#                                  so an arm costs seconds instead of ~2 min; original values are restored and the
+#                                  app force-stopped on exit, also on Ctrl-C. Never use for props that also reach
+#                                  SurfaceFlinger/RenderEngine (those need a framework restart).
 #   run-tsvbench.sh precheck <a.json> <b.json>   warn when two runs had different conditions (animation scales,
 #                                  brightness, display, refresh, orientation, WebView major, Kiosk Satellite)
 #       --raw-frames: store every frame (vsync, total, cpu, gpu ms) per scene as frames_raw; `frames-csv <json> [scene]` prints it as CSV.
@@ -45,7 +51,12 @@
 # Env: ADB (default adb), ANDROID_SERIAL (device select),
 #      APK (default: newest TsvBench*.apk, or TsvBenchFlutter*.apk with --app flutter, in the current
 #      directory, else next to this script),
-#      OUTDIR (default ./results), TIMEOUT (s, default auto).
+#      OUTDIR (default ./results), TIMEOUT (s, default auto),
+#      SETTLE (quiet|sleep|none, default quiet): settle before each run. quiet = readiness poll instead of a
+#      fixed sleep: wait until dumpsys SurfaceFlinger's total frame count is unchanged AND /proc/stat is below
+#      QUIET_BUSY_PCT % busy (default 5) for QUIET_STABLE (default 3) consecutive 1 s samples, at most
+#      QUIET_MAX_S s (default 180); on timeout fall back to a fixed SETTLE_SLEEP_S s sleep (default 25, the old
+#      fixed settle) and say so. sleep = only the fixed sleep, none = no settle.
 # Each run gets a unique run id; only the DONE line and JSON carrying this label AND run id
 # are accepted, so lines and files from earlier runs can't be picked up.
 set -euo pipefail
@@ -632,8 +643,72 @@ print("precheck: same conditions (animation scales, brightness, display, refresh
 EOF
 }
 
+# quiet_gate: readiness poll before measuring (workbench #40). Instead of a fixed settle sleep, wait until
+# frame production is idle: the dumpsys SurfaceFlinger total frame count unchanged AND /proc/stat busy below
+# QUIET_BUSY_PCT % for QUIET_STABLE consecutive 1 s samples, at most QUIET_MAX_S s. If the frame counter is not
+# exposed by the build, the CPU-quiet check alone decides. On timeout, fall back to the legacy fixed settle
+# (SETTLE_SLEEP_S s, the old 'sleep 25') and say so. SETTLE=none skips, SETTLE=sleep is only the fixed sleep.
+quiet_gate() {
+  case "${SETTLE:-quiet}" in
+    none) return 0;;
+    sleep) echo "settle: fixed sleep ${SETTLE_SLEEP_S:-25}s (SETTLE=sleep)"; sleep "${SETTLE_SLEEP_S:-25}"; return 0;;
+  esac
+  local r
+  r="$("$ADB" shell '
+    max='${QUIET_MAX_S:-180}' bp='${QUIET_BUSY_PCT:-5}' need='${QUIET_STABLE:-3}'
+    frames() { dumpsys SurfaceFlinger 2>/dev/null | sed -n "s/.*[Tt]otal frames: *\([0-9][0-9]*\).*/\1/p" | head -1; }
+    read _ u ni sy id io irq sirq _ < /proc/stat
+    f0=$(frames); c=0; t=0
+    while [ "$t" -lt "$max" ]; do
+      sleep 1; t=$((t+1))
+      read _ u2 ni2 sy2 id2 io2 irq2 sirq2 _ < /proc/stat
+      b=$(( (u2-u)+(ni2-ni)+(sy2-sy)+(irq2-irq)+(sirq2-sirq) )); a=$(( b+(id2-id)+(io2-io) ))
+      f1=$(frames)
+      if [ $((b*100)) -lt $((a*bp)) ] && { [ -z "$f0" ] || [ "$f0" = "$f1" ]; }; then c=$((c+1)); else c=0; fi
+      u=$u2; ni=$ni2; sy=$sy2; id=$id2; io=$io2; irq=$irq2; sirq=$sirq2; f0=$f1
+      [ "$c" -ge "$need" ] && { echo "quiet_after=${t}s"; exit 0; }
+    done
+    echo "not_quiet_after=${t}s"' 2>/dev/null | tr -d '\r')"
+  case "$r" in
+    quiet_after=*) echo "settle: $r (readiness poll)";;
+    *) echo "settle: readiness poll gave up ($r); falling back to fixed sleep ${SETTLE_SLEEP_S:-25}s"
+       sleep "${SETTLE_SLEEP_S:-25}";;
+  esac
+}
+arm_restore() { :; }
+ARM_ORIG=()
+
 case "${1:-}" in
   ""|-h|--help) sed -n '2,48p' "$0"; exit 0;;
+  quiet-gate) quiet_gate; exit $?;;
+  arm) shift
+       ARM_SET=()
+       while [ $# -gt 0 ] && [ "$1" != "--" ]; do
+         case "$1" in
+           --setprop) [ "$2" = "${2#*=}" ] && { echo "arm: --setprop wants PROP=VALUE" >&2; exit 2; }
+                       ARM_SET+=("$2"); shift 2;;
+           *) echo "arm: unknown option $1 (usage: arm --setprop PROP=VALUE ... -- <label> [runner options])" >&2; exit 2;;
+         esac
+       done
+       [ $# -gt 0 ] && shift   # the --
+       arm_restore() {
+         local kv p v
+         for kv in ${ARM_ORIG[@]+"${ARM_ORIG[@]}"}; do
+           p="${kv%%=*}"; v="${kv#*=}"
+           "$ADB" shell setprop "$p" "$v" >/dev/null 2>&1 || true
+           echo "arm: restored $p to '$v'"
+         done
+         "$ADB" shell am force-stop "$PKG" >/dev/null 2>&1 || true
+       }
+       for kv in ${ARM_SET[@]+"${ARM_SET[@]}"}; do
+         p="${kv%%=*}"; v="${kv#*=}"
+         o="$("$ADB" shell getprop "$p" 2>/dev/null | tr -d '\r')"
+         "$ADB" shell setprop "$p" "$v" >/dev/null
+         ARM_ORIG+=("$p=$o")
+         echo "arm: $p='$v' (was '$o'); fast arm: am force-stop only, framework keeps running (SurfaceFlinger/RenderEngine keep their old property values)"
+       done
+       "$ADB" shell am force-stop "$PKG" >/dev/null
+       ;;
   summary) summary "$2"; exit 0;;
   compare) compare "$2" "$3"; exit 0;;
   precheck) precheck "$2" "$3"; exit $?;;
@@ -832,12 +907,13 @@ if [ "$BLE" = 1 ]; then
   fi
 fi
 "$ADB" shell am force-stop "$PKG"
+quiet_gate   # readiness poll instead of a fixed settle (SETTLE, default quiet; fixed-sleep fallback inside)
 [ "$AUDIO" = 1 ] && { "$ADB" shell pm grant "$PKG" android.permission.RECORD_AUDIO 2>/dev/null || echo "could not grant RECORD_AUDIO: answer the dialog on the device"; }
 SINCE="$("$ADB" shell "date '+%m-%d %H:%M:%S.000'" | tr -d '\r')"
 LOGTAGS=(TsvBench:I); [ "$APP" = flutter ] && LOGTAGS+=(flutter:I)
 "$ADB" logcat -v brief -T "$SINCE" -s "${LOGTAGS[@]}" > "$LOG" 2>&1 &
 LCPID=$!
-trap 'kill $LCPID 2>/dev/null || true; rm -f "$TMP"' EXIT
+trap 'kill $LCPID 2>/dev/null || true; arm_restore; rm -f "$TMP"' EXIT
 # drm_hwcomposer resets its "since last dumpsys request" statistics on every dump: dump once now so
 # the dump after the run covers exactly this run (no-op on devices without drm_hwcomposer)
 "$ADB" shell dumpsys SurfaceFlinger >/dev/null 2>&1 || true
@@ -848,7 +924,7 @@ if [ "$SAMPLER" = 1 ]; then
   "$ADB" shell "end=\$((\$(date +%s) + $TIMEOUT + 60)); while [ \$(date +%s) -lt \$end ]; do $SYS_SH; sleep 1; done" \
     > "$SYSF" 2>/dev/null &
   SMPID=$!
-  trap 'kill $LCPID $SMPID 2>/dev/null || true; rm -f "$TMP"' EXIT
+  trap 'kill $LCPID $SMPID 2>/dev/null || true; arm_restore; rm -f "$TMP"' EXIT
 fi
 "$ADB" shell am start -W -n "$PKG/.MainActivity" --ez autorun true --es label "$LABEL" \
   --es runid "$RUNID" "${AMARGS[@]}" >/dev/null
