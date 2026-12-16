@@ -1122,7 +1122,7 @@ for s in d.get('scenes', []):
 json.dump(d, open(sys.argv[1], 'w'), indent=1)
 PYEOF
 fi
-rm -f "$IOF" "$MICF"
+rm -f "$IOF"
 if [ "$AUDIO" = 1 ]; then
   MICBLOCK="$("$ADB" shell dumpsys sensor_privacy 2>/dev/null | tr -d '\r' | awk '/sensor=1/{m=1} m && /state_type=1/{print "1"; exit}')"
   python3 -I - "$TMP" "$MICF" "${MICBLOCK:-0}" <<'PYEOF' || true
@@ -1141,6 +1141,7 @@ for s in json.load(open(sys.argv[1])).get("scenes", []):
     mkdir -p "$OUTDIR/$LABEL-audio"; "$ADB" pull "$w" "$OUTDIR/$LABEL-audio/" >/dev/null 2>&1 || true
   done
 fi
+rm -f "$MICF"   # read above for mic_privacy_dialog: remove only after the audio merge
 if [ "$MOTION" = 1 ]; then
   for p in "${MPIDS[@]}"; do wait "$p" 2>/dev/null || true; done
   python3 -I - "$TMP" "$MOTF" <<'PYEOF' || true
