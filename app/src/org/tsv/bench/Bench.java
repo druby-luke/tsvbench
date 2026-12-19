@@ -76,6 +76,8 @@ final class Bench {
         // Responsiveness and voice-satellite hardware (named only). touch: guided, or unattended with the runner's
         // injected swipes; wake: driven by the runner (screen off / power key); audio: speaker and microphone.
         new Scene("touch", "Touch rate and latency", TouchSceneActivity.class, false),
+        // perf-backlog 62: raw-sample drag measurement with the uinput robot (named only, runner-driven).
+        new Scene("drag", "Drag: raw input samples per frame", DragSceneActivity.class, false),
         new Scene("wake", "Wake-up time (runner-driven)", WakeSceneActivity.class, false),
         new Scene("audio", "Speaker and microphone", AudioSceneActivity.class, false),
         // Storage speed in the app's files dir (the runner drops the page cache before the reads, root) and the

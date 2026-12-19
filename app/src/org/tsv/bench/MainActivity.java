@@ -153,6 +153,8 @@ public class MainActivity extends Activity {
         if (i.hasExtra("wake_ms")) memArgs.putInt("wake_ms", i.getIntExtra("wake_ms", 0));
         if (i.hasExtra("net_host")) memArgs.putString("net_host", i.getStringExtra("net_host"));
         if (i.hasExtra("net_port")) memArgs.putInt("net_port", i.getIntExtra("net_port", 0));
+        // drag scene: unbuffered dispatch mode (Flutter/Chromium-style)
+        if (i.hasExtra("drag_unbuffered")) memArgs.putBoolean("drag_unbuffered", i.getBooleanExtra("drag_unbuffered", false));
         // web scenes: extra CSS appended to the page (base64, so any characters survive am start)
         String css = i.getStringExtra("web_css_b64");
         if (css != null && !css.isEmpty()) {

@@ -165,6 +165,14 @@ for s in d.get('scenes', []):
         print(f"  touch{' (injected: lower bound)' if e.get('injected') else ''}: report rate {f(e.get('report_rate_hz'))} Hz"
               f"  jitter {f(e.get('report_jitter_ms'), 2)} ms  input->draw p50 {f(e.get('input_to_draw_p50_ms'))} p90 {f(e.get('input_to_draw_p90_ms'))} ms"
               f"  first touch after {e.get('idle_ms', 0) // 1000} s idle {f(e.get('first_touch_after_idle_ms'))} ms")
+    if e.get('kind') == 'drag':
+        hist = e.get('raw_per_frame_hist') or {}
+        print(f"  drag{' [unbuffered]' if e.get('unbuffered') else ''}: raw samples {e.get('raw_samples')}"
+              f" (resampled events {e.get('resampled_events')})  rate {f(e.get('raw_rate_hz'))} Hz"
+              f"  interval p50 {f(e.get('raw_interval_p50_ms'), 2)} p90 {f(e.get('raw_interval_p90_ms'), 2)} ms"
+              f"  phase vs vsync p50 {f(e.get('raw_phase_vs_vsync_p50_ms'), 2)} ms"
+              f"  per-frame hist {hist}  share_exactly_1 {f((e.get('share_exactly_1') or 0) * 100, 1)} %"
+              f"  drawn disp CV {f(e.get('drawn_disp_cv'), 3)}  draw lag p90 {f(e.get('draw_lag_p90_px'), 1)} px")
     if e.get('kind') == 'io':
         sw, sr, rr, rw = (e.get(k) or {} for k in ('seq_write', 'seq_read', 'rand_read', 'rand_write'))
         r4, r8 = (e.get(k) or {} for k in ('rand_read_qd4', 'rand_read_qd8'))
@@ -775,6 +783,10 @@ while [ $# -gt 0 ]; do
     --web-anims) AMARGS+=(--ei web_anims "$2"); shift 2;;
     --web-raf) AMARGS+=(--ei web_raf "$2"); shift 2;;
     --web-css) [ -n "$2" ] && AMARGS+=(--es web_css_b64 "$(printf '%s' "$2" | base64 -w0)"); shift 2;;
+    --drag-rate) DRAG_RATE="$2"; shift 2;;
+    --drag-jitter) DRAG_JITTER="$2"; shift 2;;
+    --drag-phase) DRAG_PHASE="$2"; shift 2;;
+    --drag-unbuffered) AMARGS+=(--ez drag_unbuffered true); shift;;
     --baseline) MEM_BASE="$2"; AMARGS+=(--ei baseline_s "$2"); shift 2;;
     --hold) MEM_HOLD="$2"; AMARGS+=(--ei hold_s "$2"); shift 2;;
     --release) MEM_REL="$2"; AMARGS+=(--ei release_s "$2"); shift 2;;
@@ -810,12 +822,13 @@ MEM=0; [[ ",$SCENES," == *",memory,"* ]] && MEM=1
 SPM=0; [[ ",$SCENES," == *",speedometer,"* ]] && SPM=1   # Speedometer: up to ~3 min per iteration
 WAKE=0; [[ ",$SCENES," == *",wake,"* ]] && WAKE=1 && AMARGS+=(--ei wake_ms $(( (WAKE_N * (WAKE_WAIT + 12) + 10) * 1000 )))
 TOUCH=0; [[ ",$SCENES," == *",touch,"* ]] && TOUCH=1     # swipe phase + 10 s idle + up to 20 s for the tap
+DRAG=0;  [[ ",$SCENES," == *",drag,"* ]] && DRAG=1      # robot drag for --duration s
 AUDIO=0; [[ ",$SCENES," == *",audio,"* ]] && AUDIO=1     # about 40 s plus a permission dialog
 IO=0; [[ ",$SCENES," == *",io,"* ]] && IO=1              # write + 3 steps of up to 20 s + cache drops
 CODECS=0; [[ ",$SCENES," == *",codecs,"* ]] && CODECS=1  # 8 s per clip and decoder
 NET=0; [[ ",$SCENES," == *",net,"* ]] && NET=1           # 3 x (10 s down + 10 s up) + udp 4 s + connects
 BLE=0; [[ ",$SCENES," == *",ble,"* ]] && BLE=1
-TIMEOUT="${TIMEOUT:-$(( NSC * (DUR + WARM + 15) + 90 + GUIDED * 120 + MEM * (MEM_BASE + 120 + MEM_HOLD + MEM_REL + 30) + SPM * (SPIT * 180 + 120) + WAKE * WAKE_N * (WAKE_WAIT + 12) + TOUCH * 40 + AUDIO * 90 + IO * 150 + CODECS * 300 + NET * 90 ))}"
+TIMEOUT="${TIMEOUT:-$(( NSC * (DUR + WARM + 15) + 90 + GUIDED * 120 + MEM * (MEM_BASE + 120 + MEM_HOLD + MEM_REL + 30) + SPM * (SPIT * 180 + 120) + WAKE * WAKE_N * (WAKE_WAIT + 12) + TOUCH * 40 + DRAG * 30 + AUDIO * 90 + IO * 150 + CODECS * 300 + NET * 90 ))}"
 RUNID="$(date +%Y%m%d%H%M%S)-$$-$RANDOM"
 
 mkdir -p "$OUTDIR"
@@ -1000,6 +1013,21 @@ entry_driver() {  # flings after the cold start, 1.8 s apart, like a person swip
     sleep 1.8
   done
 }
+drag_driver() {  # uinput robot drags the drag scene (perf-backlog 62); needs the robot + IDC on the device
+  local wh w h
+  wh="$("$ADB" shell wm size | tr -d '\r' | awk -F'[ x]' '/size/{w=$(NF-1); h=$NF} END{print w, h}')"; read -r w h <<<"$wh"
+  wait_log "DRAG phase=measure" 60 || return 0
+  "$ADB" push "$HERE/robot" /data/local/tmp/robot >/dev/null 2>&1 || { echo "robot push failed" >&2; return 0; }
+  "$ADB" shell chmod 755 /data/local/tmp/robot
+  printf 'touch.deviceType = touchScreen\ndevice.internal = 1\n' > "$OUTDIR/.drag.idc"
+  "$ADB" shell 'mount -o remount,rw /vendor 2>/dev/null; mkdir -p /vendor/usr/idc' >/dev/null 2>&1 || true
+  if "$ADB" push "$OUTDIR/.drag.idc" /vendor/usr/idc/tsvbench-robot.idc >/dev/null 2>&1; then :; else
+    "$ADB" shell 'mount -o remount,rw /system 2>/dev/null; mkdir -p /system/usr/idc' >/dev/null 2>&1 || true
+    "$ADB" push "$OUTDIR/.drag.idc" /system/usr/idc/tsvbench-robot.idc >/dev/null 2>&1 || echo "idc push failed" >&2
+  fi
+  sleep 2   # let EventHub pick up the robot device with its IDC
+  "$ADB" shell "/data/local/tmp/robot $DUR ${DRAG_RATE:-60} ${DRAG_JITTER:-0} ${DRAG_PHASE:-0} $w $h" 2>&1 | tail -1
+}
 touch_driver() {  # injected swipes over the middle of the screen, then one tap after the idle phase
   local wh w h end
   wh="$("$ADB" shell wm size | tr -d '\r' | awk -F'[ x]' '/size/{w=$(NF-1); h=$NF} END{print w, h}')"; read -r w h <<<"$wh"
@@ -1055,12 +1083,13 @@ for ((i = 0; i < TIMEOUT; i++)); do
   for sc in $(grep -F "START label=$LABEL run=$RUNID scene=" "$LOG" 2>/dev/null | sed 's/.* scene=\([a-z-]*\).*/\1/' | tr -d '\r'); do
     case "$DSEEN" in *",$sc,"*) continue;; esac; DSEEN="$DSEEN$sc,"
     case "$sc" in touch) [ "$GUIDED" = 0 ] && { touch_driver & MPIDS+=($!); };; wake) wake_driver & MPIDS+=($!);;
-                  entry) entry_driver & MPIDS+=($!);; io) io_driver & MPIDS+=($!);; audio) mic_driver & MPIDS+=($!);; esac
+                  entry) entry_driver & MPIDS+=($!);; io) io_driver & MPIDS+=($!);; audio) mic_driver & MPIDS+=($!);;
+                  drag) [ "$GUIDED" = 0 ] && { drag_driver & MPIDS+=($!); };; esac
   done
   if [ "$MOTION" = 1 ]; then
     for sc in $(grep -F "START label=$LABEL run=$RUNID scene=" "$LOG" 2>/dev/null | sed 's/.* scene=\([a-z-]*\).*/\1/' | tr -d '\r'); do
       case "$MSEEN" in *",$sc,"*) continue;; esac; MSEEN="$MSEEN$sc,"
-      case "$sc" in tiles|brightness|compute|glbench|memory|speedometer|touch|wake|audio|io|codecs|sensors|net|ble) continue;; esac
+      case "$sc" in tiles|brightness|compute|glbench|memory|speedometer|touch|drag|wake|audio|io|codecs|sensors|net|ble) continue;; esac
       motion_capture "$sc" & MPIDS+=($!)
     done
   fi
