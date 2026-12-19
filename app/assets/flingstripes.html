@@ -1,0 +1,20 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>TsvBench fling</title>
+<style>
+  html, body { margin: 0; background: #000; }
+  .s { height: 40px; font: 20px sans-serif; color: #fff; padding-left: 8px; line-height: 40px; }
+</style></head>
+<body><div id="c"></div>
+<script>
+  // webfling scene: 2000 stripes x 40 px = 80000 CSS px, so a hard fling does not reach the end. Every stripe is a
+  // left-to-right gradient, so no painted row is one colour; a row the WebView has not painted yet shows the black
+  // page background and is uniform. The app counts those rows in screen copies taken during the flings.
+  const c = document.getElementById('c'); let h = '';
+  for (let i = 0; i < 2000; i++) {
+    const a = (i * 37) % 360, b = (a + 120) % 360;
+    h += `<div class="s" style="background:linear-gradient(90deg,hsl(${a},80%,45%),hsl(${b},80%,30%))">${i}</div>`;
+  }
+  c.innerHTML = h;
+  window.scrollTo(0, 40000);
+</script></body></html>

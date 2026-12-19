@@ -244,6 +244,12 @@ for s in d.get('scenes', []):
         p = e['page']
         print(f"  webgl: iters {p.get('gl_iters')}  GL frames {p.get('gl_frames')}  context lost {p.get('context_lost')}"
               f"  restored {p.get('context_restored')}  errors {p.get('gl_errors')}")
+    if 'fling' in e:
+        fl = e['fling']
+        print(f"  webfling: {fl.get('flings')} flings at {fl.get('velocity_px_s')} px/s, {fl.get('copies')} screen copies:"
+              f" blank rows {f(fl.get('blank_rows_pct'), 2)} %  copies > 2 % blank {f(fl.get('copies_over2_pct'))} %"
+              f"  worst copy {f(fl.get('worst_copy_pct'))} %  scrolled {fl.get('scroll_travel_px')} px"
+              f" (max {fl.get('max_scroll_speed_px_s')} px/s)")
     if 'rendered' in e:
         print(f"  video: {f(e.get('render_fps'))} fps shown, rendered={e.get('rendered')} late-drop={e.get('dropped_late')}"
               f" comp-drop={e.get('dropped_compositor')} long-gaps={e.get('render_long_intervals')}"

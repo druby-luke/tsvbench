@@ -69,6 +69,11 @@ public class WebSceneActivity extends SceneActivity {
         return web;
     }
 
+    /** The scene's WebView (null after onDestroy). */
+    protected WebView webView() {
+        return web;
+    }
+
     /** Page to load; subclasses show another bundled page. */
     protected String pageUrl() {
         return "file:///android_asset/dashboard.html";

@@ -52,6 +52,8 @@ final class Bench {
         // WebGL in a WebView: light shader (WebView/driver path) and heavy shader (GPU throughput, GPU soaks).
         new Scene("webgl", "WebGL in a WebView (light shader)", WebGlSceneActivity.class, false),
         new Scene("webgl-heavy", "WebGL heavy shader (GPU load)", WebGlHeavySceneActivity.class, false),
+        // Not part of Run all: unpainted areas during hard WebView flings (guard for paint/raster-area flags).
+        new Scene("webfling", "WebView fling: unpainted areas", WebFlingSceneActivity.class, false),
         // Heavy smart-home dashboard (shadow DOM, SVG, live updates, blur), for driver/OS A/B tests.
         new Scene("hadash", "Heavy home dashboard", HaDashSceneActivity.class, false),
         // wb-42: idle update latency (calm dashboard, scripted gaps); long duration, not in Run all.
