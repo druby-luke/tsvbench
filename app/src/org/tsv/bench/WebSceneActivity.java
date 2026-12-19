@@ -76,7 +76,12 @@ public class WebSceneActivity extends SceneActivity {
 
     /** Page to load; subclasses show another bundled page. */
     protected String pageUrl() {
-        return "file:///android_asset/dashboard.html";
+        // web_anims: keep only the first N CSS animations running (-1 = all, about 222); web_raf 0: no
+        // requestAnimationFrame loop (no JS scroll, no rAF intervals; for traces of compositor-only animation).
+        int anims = getIntent().getIntExtra("web_anims", -1);
+        int raf = getIntent().getIntExtra("web_raf", 1);
+        if (anims < 0 && raf != 0) return "file:///android_asset/dashboard.html";
+        return "file:///android_asset/dashboard.html?anims=" + anims + "&raf=" + (raf != 0 ? 1 : 0);
     }
 
     @Override

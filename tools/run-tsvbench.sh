@@ -16,6 +16,8 @@
 #       --webviews, --web-mb, --baseline, --hold and --release options set its workload.
 #       --gl-iters sets the shader loop count of the webgl scenes (default: webgl 8, webgl-heavy 24).
 #       --hadash-scroll N / --hadash-glass 0|1 / --hadash-fixed 0|1 set the hadash scene (named only: --scenes hadash).
+#       --web-anims N keeps only the first N CSS animations of the web scene running (all: about 222); --web-raf 0 drops
+#       its requestAnimationFrame scroll loop (no rAF intervals; for traces of compositor-only animation).
 #       --web-css CSS appends a style sheet to the page of the web/webgl scenes (A/B of page features).
 #       --app flutter runs the TsvBench Flutter companion app instead (scenes flist, fcards,
 #       flayers, fweb; renderer and WebView embedding per run), see flutter/README.md.
@@ -240,6 +242,9 @@ for s in d.get('scenes', []):
         print(f"  hadash: scroll {p.get('scroll')} px/s  glass {p.get('glass')}  nodes {p.get('dom_nodes')}"
               f"  updates {p.get('updates')} avg {p.get('update_ms_avg')} ms max {p.get('update_ms_max')} ms"
               f"  long tasks {p.get('long_tasks')} ({p.get('long_task_ms')} ms)")
+    elif 'page' in e and (e['page'] or {}).get('kind') == 'web':
+        p = e['page']
+        print(f"  web page: running animations {p.get('animations')}  rAF loop {p.get('raf')}")
     elif 'page' in e:
         p = e['page']
         print(f"  webgl: iters {p.get('gl_iters')}  GL frames {p.get('gl_frames')}  context lost {p.get('context_lost')}"
@@ -767,6 +772,8 @@ while [ $# -gt 0 ]; do
     --hadash-scroll) AMARGS+=(--ei hadash_scroll "$2"); shift 2;;
     --hadash-glass) AMARGS+=(--ei hadash_glass "$2"); shift 2;;
     --hadash-fixed) AMARGS+=(--ei hadash_fixed "$2"); shift 2;;
+    --web-anims) AMARGS+=(--ei web_anims "$2"); shift 2;;
+    --web-raf) AMARGS+=(--ei web_raf "$2"); shift 2;;
     --web-css) [ -n "$2" ] && AMARGS+=(--es web_css_b64 "$(printf '%s' "$2" | base64 -w0)"); shift 2;;
     --baseline) MEM_BASE="$2"; AMARGS+=(--ei baseline_s "$2"); shift 2;;
     --hold) MEM_HOLD="$2"; AMARGS+=(--ei hold_s "$2"); shift 2;;

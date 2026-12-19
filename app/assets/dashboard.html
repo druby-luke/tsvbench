@@ -78,6 +78,19 @@
   }
   document.getElementById('main').innerHTML = html;
 
+  // ?anims=N keeps only the first N animated elements running (document order); ?raf=0 drops the rAF loop.
+  var q = new URLSearchParams(location.search);
+  var ANIMS = q.has('anims') ? parseInt(q.get('anims'), 10) : -1;
+  var RAF = q.get('raf') !== '0';
+  var animated = 0;
+  if (ANIMS >= 0) {
+    var all = document.querySelectorAll('.pulse, .glow, .spin, .bar i, .chart b, .ticker ul');
+    for (var k = 0; k < all.length; k++) if (k >= ANIMS) all[k].style.animation = 'none';
+    animated = Math.min(ANIMS, all.length);
+  } else {
+    animated = document.querySelectorAll('.pulse, .glow, .spin, .bar i, .chart b, .ticker ul').length;
+  }
+
   var clock = document.getElementById('clock');
   function two(n) { return (n < 10 ? '0' : '') + n; }
   function updClock() {
@@ -101,12 +114,12 @@
     window.scrollTo(0, d < leg ? d : 2 * leg - d);
     requestAnimationFrame(frame);
   }
-  requestAnimationFrame(frame);
+  if (RAF) requestAnimationFrame(frame);
 
   window.tsvStart = function () { iv = []; last = -1; measuring = true; };
   window.tsvStop = function () {
     measuring = false;
-    TsvBenchJs.report(JSON.stringify(iv));
+    TsvBenchJs.report(JSON.stringify({iv: iv, extra: {kind: 'web', animations: animated, raf: RAF ? 1 : 0}}));
   };
 })();
 </script>
