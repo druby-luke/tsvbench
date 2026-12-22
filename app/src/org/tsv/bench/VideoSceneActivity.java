@@ -625,6 +625,8 @@ public class VideoSceneActivity extends SceneActivity implements SurfaceHolder.C
                 e.put("rendered", rendered);
                 e.put("dropped_late", droppedLate);
                 e.put("dropped_compositor", Math.max(0, queuedRender - rendered));
+                // More frames than the clip has for this time: frames shown twice, or a counting window that is too long.
+                e.put("extra_frames", Math.max(0, rendered - Math.round(secs * FPS)));
                 Stats.put(e, "render_fps", rendered / secs);
                 float[] iv = renderIv.sorted();
                 e.put("render_interval_ms", Stats.summary(iv));

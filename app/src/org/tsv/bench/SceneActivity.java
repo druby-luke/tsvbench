@@ -6,6 +6,7 @@ import android.content.pm.ActivityInfo;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
+import android.os.SystemClock;
 import android.util.DisplayMetrics;
 import android.util.Log;
 import android.view.Choreographer;
@@ -231,11 +232,8 @@ abstract class SceneActivity extends Activity implements Choreographer.FrameCall
         if (delivered || ended) return;
         ended = true;
         collector.stop();
-        if (tailMs > 0 && !selfTimed()) main.postDelayed(this::finishMeasure, tailMs); else finishMeasure();
-    }
-
-    private void finishMeasure() {
-        if (delivered) return;
+        // The scene keeps running for tailMs (motion check), but its counters stop here: only the delivery waits.
+        final long deliverAt = SystemClock.uptimeMillis() + (selfTimed() ? 0 : tailMs);
         onMeasureStop();
         final boolean[] once = {false};
         Runnable timeout = () -> {
@@ -243,7 +241,7 @@ abstract class SceneActivity extends Activity implements Choreographer.FrameCall
                 once[0] = true;
                 JSONObject e = new JSONObject();
                 try { e.put("error", "extras timeout"); } catch (JSONException ignored) { }
-                deliver(e);
+                deliverAt(deliverAt, e);
             }
         };
         main.postDelayed(timeout, extrasTimeoutMs());
@@ -251,8 +249,13 @@ abstract class SceneActivity extends Activity implements Choreographer.FrameCall
             if (once[0]) return;
             once[0] = true;
             main.removeCallbacks(timeout);
-            deliver(extras);
+            deliverAt(deliverAt, extras);
         }));
+    }
+
+    private void deliverAt(long uptimeMs, JSONObject extras) {
+        if (uptimeMs <= SystemClock.uptimeMillis()) deliver(extras);
+        else main.postAtTime(() -> deliver(extras), uptimeMs);
     }
 
     private void deliver(JSONObject extras) {

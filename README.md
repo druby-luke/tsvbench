@@ -181,8 +181,11 @@ Run each one at least twice and treat differences under about 5% as noise.
 
 The results file on the device is rewritten after every scene (`"partial": true` until the last scene), so a scene that kills the app, such as `memory`, does not lose the scenes before it.
 
-With `--motion-check` the runner takes 8 screenshots (`MOTION_FRAMES`) in a 6 s tail after the measured window of each animated (the scene keeps running, the tail is not measured, so the screenshots cost no frames; `tail_ms` extra)
-scene and stores `motion` per scene in the JSON: the share of changed pixels between the first two
+With `--motion-check` the runner takes 8 screenshots (`MOTION_FRAMES`) in a 6 s tail after the measured window of each animated
+scene (`tail_ms`). The scene keeps running, but all its counters stop at the end of the measured window, so the screenshots do
+not affect the numbers. Up to v3.29 the video, layers and web counters ran on in the tail: with `--motion-check` those versions
+report 42 fps for the 30 fps clip and about 83 fps for surface A at 15 s, and their rAF numbers include the screenshots.
+The runner stores `motion` per scene in the JSON: the share of changed pixels between the first two
 (0.5 s apart; status and navigation bar excluded), the number of colours, how far the share of near-white
 and pure-black pixels varies between the frames (`flash_pct`, in points) and a verdict (`OK`, `FROZEN`
 below 0.2 % change, `BLANK` with three colours or fewer, `FLASH` when the white or black share varies by
