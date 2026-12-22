@@ -57,6 +57,9 @@
   var CALM = Q.has('calm') ? +Q.get('calm') : 0;
   var IDLEUPD = Q.has('idleupd') ? +Q.get('idleupd') : 0;
   if (CALM || IDLEUPD) SCROLL = 0;
+  // cards=layer: every card its own compositing layer; skip: cards more than 25 % of the screen out of
+  // view are not laid out or painted (content-visibility); both: the two together. Default: plain.
+  var CARDS = /^(layer|skip|both)$/.test(Q.get('cards') || '') ? Q.get('cards') : 'plain';
   if (Q.get('glass') !== '0') document.documentElement.classList.add('glass');
 
   // Seeded PRNG: the same sequence of states on every run.
@@ -450,6 +453,24 @@
     }
     requestAnimationFrame(frame);
   }
+  (function () {
+    var cards = document.querySelectorAll('.col > *');
+    if (CARDS === 'layer' || CARDS === 'both') cards.forEach(function (c) { c.style.willChange = 'transform'; });
+    if (CARDS !== 'skip' && CARDS !== 'both') return;
+    var io = new IntersectionObserver(function (es) {
+      es.forEach(function (e) {
+        if (!e.isIntersecting && e.target.style.contentVisibility !== 'hidden') {
+          // the intrinsic size is that of the content box: without padding and border, or the page grows
+          var c = getComputedStyle(e.target), px = function (k) { return parseFloat(c[k]) || 0; };
+          e.target.style.containIntrinsicSize =
+            (e.boundingClientRect.width - px('paddingLeft') - px('paddingRight') - px('borderLeftWidth') - px('borderRightWidth')) + 'px ' +
+            (e.boundingClientRect.height - px('paddingTop') - px('paddingBottom') - px('borderTopWidth') - px('borderBottomWidth')) + 'px';
+        }
+        e.target.style.contentVisibility = e.isIntersecting ? 'visible' : 'hidden';
+      });
+    }, { rootMargin: '25% 0px' });
+    cards.forEach(function (c) { io.observe(c); });
+  })();
   requestAnimationFrame(frame);
 
   function countNodes(root) {  // elements including those inside shadow roots
@@ -486,7 +507,8 @@
     var n = updCount - u0;
     TsvBenchJs.report(JSON.stringify({ iv: iv, extra: {
       kind: IDLEUPD ? 'idleupd' : 'hadash', scroll: SCROLL, glass: document.documentElement.classList.contains('glass'),
-      fixed: FIXED, calm: CALM,
+      fixed: FIXED, calm: CALM, cards: CARDS,
+      cards_hidden: Array.prototype.filter.call(document.querySelectorAll('.col > *'), function (c) { return c.style.contentVisibility === 'hidden'; }).length,
       idleupd: idle ? (function () {
         var out = {};
         idle.gaps.forEach(function (g) {

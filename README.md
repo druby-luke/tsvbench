@@ -116,6 +116,7 @@ Optional extras:
 | `--es label NAME` | label stored in the results and the file name | `autorun` |
 | `--es runid ID` | run id stored in the results and log lines | current time in ms |
 | `--es scenes list,layers,canvas,anim,web,video` | which scenes to run, in this order (add `brightness` to include the brightness check) | all six smoothness scenes |
+| `--es hadash_cards <plain, layer, skip or both>` (runner: `--hadash-cards`) | `hadash` scene: every card its own compositing layer, cards out of view not laid out or painted (25 % margin), or both; default plain |
 | `--ei hadash_scroll <px/s>`, `--ei hadash_glass <0 or 1>` (runner: `--hadash-scroll`, `--hadash-glass`) | scroll speed (0 = static) and translucent blurred cards for the `hadash` scene | 300, 1 |
 | `--ei sp_iterations <n>` (runner: `--sp-iterations`) | Speedometer iterations for the `speedometer` scene | 10 |
 | `--es web_css_b64 <base64 CSS>` (runner: `--web-css CSS`) | style sheet appended to the page of the `web` and `webgl` scenes, to A/B page features (for example `*{animation:none!important}`); stored as `extra.web_css` | none |
