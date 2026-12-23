@@ -963,9 +963,11 @@ MOTF="$OUTDIR/.$LABEL.motion.txt"; : > "$MOTF"; MPIDS=(); MSEEN=","
 # its share of near-white and of pure-black pixels: a scene whose white or black share jumps by more than 15
 # points between frames flickers (e.g. a driver drawing some frames with missing content). Captures are deleted.
 motion_capture() {  # scene
-  local sc="$1" k fs=()
+  local sc="$1" k fs=() t0=$SECONDS
   sleep $(( WARM + DUR ))   # the scene keeps running for tail_ms after the measured window (see MOTION below)
   for k in $(seq "${MOTION_FRAMES:-8}"); do
+    # a frame taken after the tail shows the change to the next scene (all black or white), not the scene
+    [ "$k" -gt 2 ] && [ $(( SECONDS - t0 )) -ge $(( WARM + DUR + 4 )) ] && break
     fs+=("$OUTDIR/.$LABEL.$sc.m$k.raw"); "$ADB" exec-out screencap > "${fs[-1]}" 2>/dev/null
     [ "$k" = 1 ] && sleep 0.5
   done
