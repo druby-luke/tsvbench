@@ -45,7 +45,7 @@
 #       --wake-wait S screen-off time, default 30) and audio (grants RECORD_AUDIO, pulls the WAVs to
 #       $OUTDIR/<label>-audio/), io (storage speed; drops the page cache before reads, root) and codecs
 #       (codec list + decode test of test clips that ffmpeg on this host makes once and that are pushed once).
-#       --codecs-parallel N (2 to 6): instead of that decode test, 1 to N hardware H.264 decoders at once, every picture
+#       --codecs-parallel N (2 to 6): instead of that decode test, 1 to N hardware decoders at once for every clip, then one of every kind, every picture
 #       compared with the software decoder's, and the speed of each.
 #       sensors (light/proximity/accelerometer rate, latency, noise), net (Wi-Fi against tools/netserver.py on this
 #       host: connect, down/upload, UDP jitter, DNS) and ble (LE scan for --duration s, e.g. 60). Do not run net or ble
@@ -191,8 +191,8 @@ for s in d.get('scenes', []):
                   + (('ERROR ' + x['error']) if x.get('error') else f"{f(x.get('fps'))} fps {'realtime' if x.get('realtime') else 'TOO SLOW'}"))
         for x in e.get('parallel') or []:
             print(f"    {x.get('clip', '?'):<24} " + (('ERROR ' + x['error']) if x.get('error') else f"{x['decoders']} at once  wrong {x['wrong_frames']}  missing {x['missing_frames']}"
-                  f" of {x['decoders'] * x['reference_frames']}  fps {x['fps_each']}  start {x['start_ms']} ms  largest input {x['biggest_input']}"
-                  f"{'  ERRORS ' + str(x['errors']) if x['errors'] else ''}{'  REFERENCE ' + x['reference_error'] if x.get('reference_error') else ''}"))
+                  f" of {x['pictures']}  fps {x['fps_each']}  start {x['start_ms']} ms  largest input {x['biggest_input']}"
+                  f"{'  ERRORS ' + str(x['errors']) if x['errors'] else ''}"))
     if e.get('kind') == 'net':
         w = e.get('wifi') or {}; u = e.get('udp') or {}; c = e.get('connect') or {}
         print(f"  net: RSSI {w.get('rssi_dbm', '-')} dBm  link {w.get('link_mbps', '-')} Mbit/s  {w.get('frequency_mhz', '-')} MHz"

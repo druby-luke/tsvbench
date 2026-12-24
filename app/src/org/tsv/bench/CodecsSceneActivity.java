@@ -28,9 +28,9 @@ import java.util.Arrays;
  *      format, as fast as possible to a SurfaceView. Result per clip and decoder: frames, decoded fps, whether it
  *      keeps up with the clip's own frame rate, errors. Rendering to the screen caps the rate near the refresh
  *      rate, so "realtime" (fps >= clip fps) is the useful verdict, not the top speed.
- *   3. parallel (only with intent extra "codecs_parallel" N, 2 to 6; replaces step 2): every H.264 clip in the hardware decoder, first
- *      alone, then in 2 to N decoders at the same time. Every picture's checksum is compared with the software decoder's
- *      (H.264 decoding is bit exact), so a wrong or missing picture shows. A second pass without checksums gives the speed.
+ *   3. parallel (only with intent extra "codecs_parallel" N, 2 to 6; replaces step 2): every clip in its hardware decoder, first
+ *      alone, then in 2 to N decoders at the same time, and at the end one clip of every kind together. Every picture's checksum is compared with the software decoder's
+ *      (decoding is bit exact for these kinds), so a wrong or missing picture shows. A second pass without checksums gives the speed.
  * Without pushed clips only the list is made.
  */
 public class CodecsSceneActivity extends SceneActivity implements SurfaceHolder.Callback {
@@ -89,7 +89,7 @@ public class CodecsSceneActivity extends SceneActivity implements SurfaceHolder.
                 out.put("decode", dec);
                 if (par >= 2 && clips != null) {
                     JSONArray pa = new JSONArray();
-                    for (File c : clips) if (c.getName().startsWith("avc-")) parallel(c, par, pa);
+                    parallel(clips, par, pa);
                     out.put("parallel", pa);
                 }
             } catch (Throwable t) {
@@ -331,46 +331,94 @@ public class CodecsSceneActivity extends SceneActivity implements SurfaceHolder.
         }
     }
 
-    private static java.util.List<Run> runs(File clip, String codec, boolean check, int n) throws InterruptedException {
-        java.util.concurrent.CyclicBarrier gate = new java.util.concurrent.CyclicBarrier(n);
+    /** Decodes all clips at the same time, each with its own decoder. */
+    private static java.util.List<Run> runs(java.util.List<File> clips, java.util.List<String> codecs, boolean check)
+            throws InterruptedException {
+        java.util.concurrent.CyclicBarrier gate = new java.util.concurrent.CyclicBarrier(clips.size());
         java.util.List<Run> l = new java.util.ArrayList<>();
-        for (int i = 0; i < n; i++) { Run r = new Run(clip, codec, check, gate); l.add(r); r.start(); }
+        for (int i = 0; i < clips.size(); i++) { Run r = new Run(clips.get(i), codecs.get(i), check, gate); l.add(r); r.start(); }
         for (Run r : l) r.join();
         return l;
     }
 
-    private void parallel(File clip, int max, JSONArray res) throws Exception {
-        String hw = null, sw = null;
+    private static String mime(File clip) {
+        MediaExtractor ex = new MediaExtractor();
+        try {
+            setSource(ex, clip);
+            for (int i = 0; i < ex.getTrackCount(); i++) {
+                String m = ex.getTrackFormat(i).getString(MediaFormat.KEY_MIME);
+                if (m.startsWith("video/")) return m;
+            }
+        } catch (Exception ignored) {
+        } finally {
+            ex.release();
+        }
+        return null;
+    }
+
+    private static String decoder(String mime, boolean hw) {
         for (MediaCodecInfo ci : new MediaCodecList(MediaCodecList.REGULAR_CODECS).getCodecInfos()) {
-            if (ci.isEncoder()) continue;
-            for (String t : ci.getSupportedTypes()) if (t.equalsIgnoreCase("video/avc")) {
-                if (hardware(ci)) { if (hw == null) hw = ci.getName(); } else if (sw == null) sw = ci.getName();
-            }
+            if (ci.isEncoder() || hardware(ci) != hw) continue;
+            for (String t : ci.getSupportedTypes()) if (t.equalsIgnoreCase(mime)) return ci.getName();
         }
-        if (hw == null) { res.put(new JSONObject().put("clip", clip.getName()).put("error", "no hardware decoder")); return; }
-        Run ref = runs(clip, sw != null ? sw : hw, true, 1).get(0);
-        for (int n = 1; n <= max; n++) {
-            JSONObject o = new JSONObject().put("clip", clip.getName()).put("decoders", n).put("decoder", hw)
-                    .put("reference", sw != null ? sw : hw).put("reference_frames", ref.sums.size());
-            if (ref.error != null) o.put("reference_error", ref.error);
-            int wrong = 0, missing = 0, big = 0;
-            JSONArray err = new JSONArray(), fps = new JSONArray(), start = new JSONArray();
-            for (Run r : runs(clip, hw, true, n)) {
-                for (java.util.Map.Entry<Long, Long> e : ref.sums.entrySet()) {
-                    Long got = r.sums.get(e.getKey());
-                    if (got == null) missing++; else if (!got.equals(e.getValue())) wrong++;
-                }
-                big = Math.max(big, r.biggest);
-                if (r.error != null) err.put("check: " + r.error);
+        return null;
+    }
+
+    private static Run reference(File clip) throws InterruptedException {
+        String m = mime(clip), sw = decoder(m, false);
+        return runs(java.util.Collections.singletonList(clip),
+                java.util.Collections.singletonList(sw != null ? sw : decoder(m, true)), true).get(0);
+    }
+
+    private static JSONObject compare(String name, java.util.List<File> clips, java.util.List<Run> refs) throws Exception {
+        java.util.List<String> hw = new java.util.ArrayList<>();
+        for (File c : clips) hw.add(decoder(mime(c), true));
+        int wrong = 0, missing = 0, big = 0, total = 0;
+        JSONArray err = new JSONArray(), fps = new JSONArray(), start = new JSONArray();
+        java.util.List<Run> got = runs(clips, hw, true);
+        for (int i = 0; i < got.size(); i++) {
+            Run r = got.get(i), ref = refs.get(i);
+            total += ref.sums.size();
+            for (java.util.Map.Entry<Long, Long> e : ref.sums.entrySet()) {
+                Long v = r.sums.get(e.getKey());
+                if (v == null) missing++; else if (!v.equals(e.getValue())) wrong++;
             }
-            for (Run r : runs(clip, hw, false, n)) {
-                fps.put(r.spanMs > 0 ? Math.round(r.frames * 1000.0 / r.spanMs) : 0);
-                start.put(r.startMs);
-                if (r.error != null) err.put("speed: " + r.error);
-            }
-            res.put(o.put("wrong_frames", wrong).put("missing_frames", missing).put("biggest_input", big)
-                    .put("fps_each", fps).put("start_ms", start).put("errors", err));
+            big = Math.max(big, r.biggest);
+            if (r.error != null) err.put("check: " + r.error);
+            if (ref.error != null) err.put("reference: " + ref.error);
         }
+        for (Run r : runs(clips, hw, false)) {
+            fps.put(r.spanMs > 0 ? Math.round(r.frames * 1000.0 / r.spanMs) : 0);
+            start.put(r.startMs);
+            if (r.error != null) err.put("speed: " + r.error);
+        }
+        return new JSONObject().put("clip", name).put("decoders", clips.size()).put("decoder", new JSONArray(hw))
+                .put("reference", refs.get(0).codec).put("pictures", total).put("wrong_frames", wrong)
+                .put("missing_frames", missing).put("biggest_input", big).put("fps_each", fps).put("start_ms", start)
+                .put("errors", err);
+    }
+
+    private void parallel(File[] clips, int max, JSONArray res) throws Exception {
+        java.util.Map<String, File> kinds = new java.util.TreeMap<>();
+        java.util.Map<File, Run> refs = new java.util.HashMap<>();
+        for (File c : clips) {
+            String m = mime(c);
+            if (m == null || decoder(m, true) == null) {
+                res.put(new JSONObject().put("clip", c.getName()).put("error", "no hardware decoder for " + m));
+                continue;
+            }
+            Run ref = reference(c);
+            refs.put(c, ref);
+            if (!kinds.containsKey(m)) kinds.put(m, c);
+            for (int n = 1; n <= max; n++)
+                res.put(compare(c.getName(), java.util.Collections.nCopies(n, c), java.util.Collections.nCopies(n, ref)));
+        }
+        if (kinds.size() < 2) return;
+        java.util.List<File> mix = new java.util.ArrayList<>(kinds.values());   // one clip of every kind at once
+        if (mix.size() > max) mix = mix.subList(0, max);
+        java.util.List<Run> mr = new java.util.ArrayList<>();
+        for (File c : mix) mr.add(refs.get(c));
+        res.put(compare("mix of " + mix.size() + " kinds", mix, mr));
     }
 
     @Override
