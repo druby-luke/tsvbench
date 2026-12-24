@@ -116,6 +116,7 @@ Optional extras:
 | `--es label NAME` | label stored in the results and the file name | `autorun` |
 | `--es runid ID` | run id stored in the results and log lines | current time in ms |
 | `--es scenes list,layers,canvas,anim,web,video` | which scenes to run, in this order (add `brightness` to include the brightness check) | all six smoothness scenes |
+| `--ei codecs_parallel <2 to 6>` (runner: `--codecs-parallel`) | `codecs` scene: instead of the decode test, 1 to N hardware H.264 decoders at the same time; every picture is compared with the software decoder's (`wrong_frames`, `missing_frames`), plus the speed of each decoder (`fps_each`) and its start time (`start_ms`); default off |
 | `--es hadash_cards <plain, layer, skip or both>` (runner: `--hadash-cards`) | `hadash` scene: every card its own compositing layer, cards out of view not laid out or painted (25 % margin), or both; default plain |
 | `--ei hadash_scroll <px/s>`, `--ei hadash_glass <0 or 1>` (runner: `--hadash-scroll`, `--hadash-glass`) | scroll speed (0 = static) and translucent blurred cards for the `hadash` scene | 300, 1 |
 | `--ei sp_iterations <n>` (runner: `--sp-iterations`) | Speedometer iterations for the `speedometer` scene | 10 |

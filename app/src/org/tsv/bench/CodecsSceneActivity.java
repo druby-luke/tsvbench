@@ -28,10 +28,15 @@ import java.util.Arrays;
  *      format, as fast as possible to a SurfaceView. Result per clip and decoder: frames, decoded fps, whether it
  *      keeps up with the clip's own frame rate, errors. Rendering to the screen caps the rate near the refresh
  *      rate, so "realtime" (fps >= clip fps) is the useful verdict, not the top speed.
+ *   3. parallel (only with intent extra "codecs_parallel" N, 2 to 6; replaces step 2): every H.264 clip in the hardware decoder, first
+ *      alone, then in 2 to N decoders at the same time. Every picture's checksum is compared with the software decoder's
+ *      (H.264 decoding is bit exact), so a wrong or missing picture shows. A second pass without checksums gives the speed.
  * Without pushed clips only the list is made.
  */
 public class CodecsSceneActivity extends SceneActivity implements SurfaceHolder.Callback {
     private static final long PER_DECODE_MS = 8000;
+    private static final int CHECK_FRAMES = 40, SPEED_FRAMES = 110;
+    private static final long PARALLEL_LIMIT_MS = 60000;
     private SurfaceView sv;
     private volatile android.view.Surface surface;
     private final JSONObject out = new JSONObject();
@@ -63,7 +68,7 @@ public class CodecsSceneActivity extends SceneActivity implements SurfaceHolder.
     protected boolean selfTimed() { return true; }
 
     @Override
-    protected long extraTimeoutMs() { return 300000; }
+    protected long extraTimeoutMs() { return getIntent().getIntExtra("codecs_parallel", 0) >= 2 ? 900000 : 300000; }
 
     @Override
     protected void onMeasureStart() {
@@ -74,13 +79,19 @@ public class CodecsSceneActivity extends SceneActivity implements SurfaceHolder.
                 File dir = new File(getExternalFilesDir(null), "clips");
                 File[] clips = dir.listFiles((d, n) -> n.endsWith(".mp4") || n.endsWith(".webm") || n.endsWith(".mkv"));
                 JSONArray dec = new JSONArray();
-                if (clips != null) {
-                    Arrays.sort(clips);
+                int par = Math.min(6, getIntent().getIntExtra("codecs_parallel", 0));
+                if (clips != null) Arrays.sort(clips);
+                if (clips != null && par < 2) {
                     for (File c : clips) for (JSONObject r : decodeAll(c)) dec.put(r);
-                } else {
+                } else if (clips == null) {
                     out.put("note", "no clips pushed: codec list only");
                 }
                 out.put("decode", dec);
+                if (par >= 2 && clips != null) {
+                    JSONArray pa = new JSONArray();
+                    for (File c : clips) if (c.getName().startsWith("avc-")) parallel(c, par, pa);
+                    out.put("parallel", pa);
+                }
             } catch (Throwable t) {
                 failure = t.getClass().getSimpleName() + ": " + t.getMessage();
             } finally {
@@ -226,6 +237,140 @@ public class CodecsSceneActivity extends SceneActivity implements SurfaceHolder.
             ex.release();
         }
         return o;
+    }
+
+    /** One decoder run without a surface. With check: checksum of every picture by timestamp; without: speed only. */
+    private static final class Run extends Thread {
+        final File clip; final String codec; final boolean check; final int maxFrames;
+        final java.util.concurrent.CyclicBarrier gate;
+        final java.util.TreeMap<Long, Long> sums = new java.util.TreeMap<>();
+        int frames, biggest; long startMs = -1, spanMs; volatile String error;
+
+        Run(File clip, String codec, boolean check, java.util.concurrent.CyclicBarrier gate) {
+            super("tsvbench-parallel");
+            this.clip = clip; this.codec = codec; this.check = check; this.gate = gate;
+            this.maxFrames = check ? CHECK_FRAMES : SPEED_FRAMES;
+        }
+
+        @Override
+        public void run() {
+            MediaExtractor ex = new MediaExtractor();
+            MediaCodec c = null;
+            boolean waited = false;
+            try {
+                setSource(ex, clip);
+                int track = -1;
+                for (int i = 0; i < ex.getTrackCount() && track < 0; i++)
+                    if (ex.getTrackFormat(i).getString(MediaFormat.KEY_MIME).startsWith("video/")) track = i;
+                ex.selectTrack(track);
+                MediaFormat f = ex.getTrackFormat(track);
+                f.setInteger(MediaFormat.KEY_COLOR_FORMAT, MediaCodecInfo.CodecCapabilities.COLOR_FormatYUV420Flexible);
+                long t0 = SystemClock.elapsedRealtime();
+                c = MediaCodec.createByCodecName(codec);
+                c.configure(f, null, null, 0);
+                c.start();
+                startMs = SystemClock.elapsedRealtime() - t0;
+                waited = true;
+                gate.await(20, java.util.concurrent.TimeUnit.SECONDS);   // all decoders exist before the first picture
+                MediaCodec.BufferInfo bi = new MediaCodec.BufferInfo();
+                long begin = SystemClock.elapsedRealtime();
+                int fed = 0;
+                boolean inEos = false, done = false;
+                while (!done) {
+                    if (SystemClock.elapsedRealtime() - begin > PARALLEL_LIMIT_MS) throw new IllegalStateException("time limit");
+                    if (!inEos) {
+                        int ii = c.dequeueInputBuffer(2000);
+                        if (ii >= 0) {
+                            int n = fed < maxFrames ? ex.readSampleData(c.getInputBuffer(ii), 0) : -1;
+                            if (n < 0) { c.queueInputBuffer(ii, 0, 0, 0, MediaCodec.BUFFER_FLAG_END_OF_STREAM); inEos = true; }
+                            else { biggest = Math.max(biggest, n); c.queueInputBuffer(ii, 0, n, ex.getSampleTime(), 0); ex.advance(); fed++; }
+                        }
+                    }
+                    int oi = c.dequeueOutputBuffer(bi, 2000);
+                    if (oi < 0) continue;
+                    if (bi.size > 0) {
+                        frames++;
+                        if (check) {
+                            android.media.Image im = c.getOutputImage(oi);
+                            if (im == null) throw new IllegalStateException("no image");
+                            sums.put(bi.presentationTimeUs, sum(im));
+                            im.close();
+                        }
+                    }
+                    done = (bi.flags & MediaCodec.BUFFER_FLAG_END_OF_STREAM) != 0;
+                    c.releaseOutputBuffer(oi, false);
+                }
+                spanMs = SystemClock.elapsedRealtime() - begin;
+            } catch (Throwable t) {
+                error = t.getClass().getSimpleName() + ": " + t.getMessage();
+                if (!waited) gate.reset();
+            } finally {
+                if (c != null) { try { c.stop(); } catch (Exception ignored) { } c.release(); }
+                ex.release();
+            }
+        }
+
+        /** CRC over the visible part of Y, U and V, independent of stride and of planar or interleaved chroma. */
+        private static long sum(android.media.Image im) {
+            java.util.zip.CRC32 crc = new java.util.zip.CRC32();
+            android.graphics.Rect r = im.getCropRect();
+            for (int p = 0; p < 3; p++) {
+                android.media.Image.Plane pl = im.getPlanes()[p];
+                ByteBuffer b = pl.getBuffer();
+                int sh = p == 0 ? 0 : 1, w = r.width() >> sh, h = r.height() >> sh, ps = pl.getPixelStride();
+                byte[] raw = new byte[(w - 1) * ps + 1], row = new byte[w];
+                for (int y = 0; y < h; y++) {
+                    b.position(((r.top >> sh) + y) * pl.getRowStride() + (r.left >> sh) * ps);
+                    b.get(raw, 0, raw.length);
+                    if (ps == 1) { crc.update(raw, 0, w); continue; }
+                    for (int x = 0; x < w; x++) row[x] = raw[x * ps];
+                    crc.update(row, 0, w);
+                }
+            }
+            return crc.getValue();
+        }
+    }
+
+    private static java.util.List<Run> runs(File clip, String codec, boolean check, int n) throws InterruptedException {
+        java.util.concurrent.CyclicBarrier gate = new java.util.concurrent.CyclicBarrier(n);
+        java.util.List<Run> l = new java.util.ArrayList<>();
+        for (int i = 0; i < n; i++) { Run r = new Run(clip, codec, check, gate); l.add(r); r.start(); }
+        for (Run r : l) r.join();
+        return l;
+    }
+
+    private void parallel(File clip, int max, JSONArray res) throws Exception {
+        String hw = null, sw = null;
+        for (MediaCodecInfo ci : new MediaCodecList(MediaCodecList.REGULAR_CODECS).getCodecInfos()) {
+            if (ci.isEncoder()) continue;
+            for (String t : ci.getSupportedTypes()) if (t.equalsIgnoreCase("video/avc")) {
+                if (hardware(ci)) { if (hw == null) hw = ci.getName(); } else if (sw == null) sw = ci.getName();
+            }
+        }
+        if (hw == null) { res.put(new JSONObject().put("clip", clip.getName()).put("error", "no hardware decoder")); return; }
+        Run ref = runs(clip, sw != null ? sw : hw, true, 1).get(0);
+        for (int n = 1; n <= max; n++) {
+            JSONObject o = new JSONObject().put("clip", clip.getName()).put("decoders", n).put("decoder", hw)
+                    .put("reference", sw != null ? sw : hw).put("reference_frames", ref.sums.size());
+            if (ref.error != null) o.put("reference_error", ref.error);
+            int wrong = 0, missing = 0, big = 0;
+            JSONArray err = new JSONArray(), fps = new JSONArray(), start = new JSONArray();
+            for (Run r : runs(clip, hw, true, n)) {
+                for (java.util.Map.Entry<Long, Long> e : ref.sums.entrySet()) {
+                    Long got = r.sums.get(e.getKey());
+                    if (got == null) missing++; else if (!got.equals(e.getValue())) wrong++;
+                }
+                big = Math.max(big, r.biggest);
+                if (r.error != null) err.put("check: " + r.error);
+            }
+            for (Run r : runs(clip, hw, false, n)) {
+                fps.put(r.spanMs > 0 ? Math.round(r.frames * 1000.0 / r.spanMs) : 0);
+                start.put(r.startMs);
+                if (r.error != null) err.put("speed: " + r.error);
+            }
+            res.put(o.put("wrong_frames", wrong).put("missing_frames", missing).put("biggest_input", big)
+                    .put("fps_each", fps).put("start_ms", start).put("errors", err));
+        }
     }
 
     @Override

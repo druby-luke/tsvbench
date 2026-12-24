@@ -45,6 +45,8 @@
 #       --wake-wait S screen-off time, default 30) and audio (grants RECORD_AUDIO, pulls the WAVs to
 #       $OUTDIR/<label>-audio/), io (storage speed; drops the page cache before reads, root) and codecs
 #       (codec list + decode test of test clips that ffmpeg on this host makes once and that are pushed once).
+#       --codecs-parallel N (2 to 6): instead of that decode test, 1 to N hardware H.264 decoders at once, every picture
+#       compared with the software decoder's, and the speed of each.
 #       sensors (light/proximity/accelerometer rate, latency, noise), net (Wi-Fi against tools/netserver.py on this
 #       host: connect, down/upload, UDP jitter, DNS) and ble (LE scan for --duration s, e.g. 60). Do not run net or ble
 #       on two units at the same time (shared air).
@@ -187,6 +189,10 @@ for s in d.get('scenes', []):
         for x in e.get('decode') or []:
             print(f"    {x.get('clip', '?'):<18} {str(x.get('decoder')):<34} {'hw' if x.get('hardware') else 'sw'}  "
                   + (('ERROR ' + x['error']) if x.get('error') else f"{f(x.get('fps'))} fps {'realtime' if x.get('realtime') else 'TOO SLOW'}"))
+        for x in e.get('parallel') or []:
+            print(f"    {x.get('clip', '?'):<24} " + (('ERROR ' + x['error']) if x.get('error') else f"{x['decoders']} at once  wrong {x['wrong_frames']}  missing {x['missing_frames']}"
+                  f" of {x['decoders'] * x['reference_frames']}  fps {x['fps_each']}  start {x['start_ms']} ms  largest input {x['biggest_input']}"
+                  f"{'  ERRORS ' + str(x['errors']) if x['errors'] else ''}{'  REFERENCE ' + x['reference_error'] if x.get('reference_error') else ''}"))
     if e.get('kind') == 'net':
         w = e.get('wifi') or {}; u = e.get('udp') or {}; c = e.get('connect') or {}
         print(f"  net: RSSI {w.get('rssi_dbm', '-')} dBm  link {w.get('link_mbps', '-')} Mbit/s  {w.get('frequency_mhz', '-')} MHz"
@@ -781,6 +787,7 @@ while [ $# -gt 0 ]; do
     --hadash-glass) AMARGS+=(--ei hadash_glass "$2"); shift 2;;
     --hadash-fixed) AMARGS+=(--ei hadash_fixed "$2"); shift 2;;
     --hadash-cards) AMARGS+=(--es hadash_cards "$2"); shift 2;;
+    --codecs-parallel) AMARGS+=(--ei codecs_parallel "$2"); shift 2;;
     --web-anims) AMARGS+=(--ei web_anims "$2"); shift 2;;
     --web-raf) AMARGS+=(--ei web_raf "$2"); shift 2;;
     --web-css) [ -n "$2" ] && AMARGS+=(--es web_css_b64 "$(printf '%s' "$2" | base64 -w0)"); shift 2;;
@@ -882,7 +889,7 @@ if [ "$SPM" = 1 ]; then
   app_own "$SPD"
 fi
 # codecs: royalty-free test patterns (ffmpeg testsrc2), generated once on this host and pushed once per set.
-CLIPS_VER=1
+CLIPS_VER=2
 if [ "$CODECS" = 1 ]; then
   CC="${XDG_CACHE_HOME:-$HOME/.cache}/tsvbench/clips-v$CLIPS_VER"
   if [ ! -f "$CC/VERSION.txt" ]; then
@@ -892,6 +899,9 @@ if [ "$CODECS" = 1 ]; then
     mk avc-720p30.mp4 1280x720 30 -c:v libx264 -profile:v high -b:v 4M
     mk avc-1080p30.mp4 1920x1080 30 -c:v libx264 -profile:v high -b:v 8M
     mk avc-1080p60.mp4 1920x1080 60 -c:v libx264 -profile:v high -b:v 12M
+    # every picture a key frame of noise, close to the largest an H.264 1080p picture may be (about 1.5 MB)
+    ffmpeg -loglevel error -y -f lavfi -i "testsrc2=size=1920x1080:rate=30,noise=alls=60:allf=t:all_seed=1" -t 1.4 -pix_fmt yuv420p \
+      -c:v libx264 -profile:v high -g 1 -b:v 300M -minrate 300M -maxrate 300M -bufsize 10M "$CC/avc-1080p-bigframes.mp4"
     mk hevc-1080p30.mp4 1920x1080 30 -c:v libx265 -tag:v hvc1 -b:v 5M -x265-params log-level=error
     mk vp8-720p30.webm 1280x720 30 -c:v libvpx -b:v 4M
     mk vp9-720p30.webm 1280x720 30 -c:v libvpx-vp9 -b:v 3M -row-mt 1
