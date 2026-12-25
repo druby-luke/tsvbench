@@ -79,15 +79,16 @@ public class CodecsSceneActivity extends SceneActivity implements SurfaceHolder.
                 File dir = new File(getExternalFilesDir(null), "clips");
                 File[] clips = dir.listFiles((d, n) -> n.endsWith(".mp4") || n.endsWith(".webm") || n.endsWith(".mkv"));
                 JSONArray dec = new JSONArray();
+                inputSize = getIntent().getIntExtra("codecs_input_size", 0);
                 int par = Math.min(6, getIntent().getIntExtra("codecs_parallel", 0));
                 if (clips != null) Arrays.sort(clips);
-                if (clips != null && par < 2) {
+                if (clips != null && par < 1) {
                     for (File c : clips) for (JSONObject r : decodeAll(c)) dec.put(r);
                 } else if (clips == null) {
                     out.put("note", "no clips pushed: codec list only");
                 }
                 out.put("decode", dec);
-                if (par >= 2 && clips != null) {
+                if (par >= 1 && clips != null) {
                     JSONArray pa = new JSONArray();
                     parallel(clips, par, pa);
                     out.put("parallel", pa);
@@ -239,12 +240,15 @@ public class CodecsSceneActivity extends SceneActivity implements SurfaceHolder.
         return o;
     }
 
+    /** max-input-size for the hardware decoders of the parallel test: 0 as the clip says, -1 left out, else this value. */
+    private static volatile int inputSize;
+
     /** One decoder run without a surface. With check: checksum of every picture by timestamp; without: speed only. */
     private static final class Run extends Thread {
         final File clip; final String codec; final boolean check; final int maxFrames;
         final java.util.concurrent.CyclicBarrier gate;
         final java.util.TreeMap<Long, Long> sums = new java.util.TreeMap<>();
-        int frames, biggest; long startMs = -1, spanMs; volatile String error;
+        int frames, biggest, hint = -1, capacity; long startMs = -1, spanMs; volatile String error;
 
         Run(File clip, String codec, boolean check, java.util.concurrent.CyclicBarrier gate) {
             super("tsvbench-parallel");
@@ -267,6 +271,11 @@ public class CodecsSceneActivity extends SceneActivity implements SurfaceHolder.
                 f.setInteger(MediaFormat.KEY_COLOR_FORMAT, MediaCodecInfo.CodecCapabilities.COLOR_FormatYUV420Flexible);
                 long t0 = SystemClock.elapsedRealtime();
                 c = MediaCodec.createByCodecName(codec);
+                if (inputSize != 0 && hardware(c.getCodecInfo())) {
+                    if (inputSize < 0) f.removeKey(MediaFormat.KEY_MAX_INPUT_SIZE);
+                    else f.setInteger(MediaFormat.KEY_MAX_INPUT_SIZE, inputSize);
+                }
+                if (f.containsKey(MediaFormat.KEY_MAX_INPUT_SIZE)) hint = f.getInteger(MediaFormat.KEY_MAX_INPUT_SIZE);
                 c.configure(f, null, null, 0);
                 c.start();
                 startMs = SystemClock.elapsedRealtime() - t0;
@@ -281,7 +290,11 @@ public class CodecsSceneActivity extends SceneActivity implements SurfaceHolder.
                     if (!inEos) {
                         int ii = c.dequeueInputBuffer(2000);
                         if (ii >= 0) {
-                            int n = fed < maxFrames ? ex.readSampleData(c.getInputBuffer(ii), 0) : -1;
+                            ByteBuffer b = c.getInputBuffer(ii);
+                            capacity = b.capacity();
+                            long need = fed < maxFrames ? ex.getSampleSize() : -1;
+                            if (need > capacity) throw new IllegalStateException("picture of " + need + " bytes, input buffer of " + capacity);
+                            int n = need >= 0 ? ex.readSampleData(b, 0) : -1;
                             if (n < 0) { c.queueInputBuffer(ii, 0, 0, 0, MediaCodec.BUFFER_FLAG_END_OF_STREAM); inEos = true; }
                             else { biggest = Math.max(biggest, n); c.queueInputBuffer(ii, 0, n, ex.getSampleTime(), 0); ex.advance(); fed++; }
                         }
@@ -394,7 +407,8 @@ public class CodecsSceneActivity extends SceneActivity implements SurfaceHolder.
         }
         return new JSONObject().put("clip", name).put("decoders", clips.size()).put("decoder", new JSONArray(hw))
                 .put("reference", refs.get(0).codec).put("pictures", total).put("wrong_frames", wrong)
-                .put("missing_frames", missing).put("biggest_input", big).put("fps_each", fps).put("start_ms", start)
+                .put("missing_frames", missing).put("biggest_input", big)
+                .put("input_hint", got.get(0).hint).put("input_capacity", got.get(0).capacity).put("fps_each", fps).put("start_ms", start)
                 .put("errors", err);
     }
 

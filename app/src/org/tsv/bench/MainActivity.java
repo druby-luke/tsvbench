@@ -149,6 +149,7 @@ public class MainActivity extends Activity {
         if (i.hasExtra("hadash_fixed")) memArgs.putInt("hadash_fixed", i.getIntExtra("hadash_fixed", 0));
         if (i.hasExtra("hadash_cards")) memArgs.putString("hadash_cards", i.getStringExtra("hadash_cards"));
         if (i.hasExtra("codecs_parallel")) memArgs.putInt("codecs_parallel", i.getIntExtra("codecs_parallel", 0));
+        if (i.hasExtra("codecs_input_size")) memArgs.putInt("codecs_input_size", i.getIntExtra("codecs_input_size", 0));
         if (i.hasExtra("web_anims")) memArgs.putInt("web_anims", i.getIntExtra("web_anims", -1));
         if (i.hasExtra("web_raf")) memArgs.putInt("web_raf", i.getIntExtra("web_raf", 1));
         if (i.hasExtra("sp_iterations")) memArgs.putInt("sp_iterations", i.getIntExtra("sp_iterations", 10));

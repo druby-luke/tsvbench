@@ -45,8 +45,9 @@
 #       --wake-wait S screen-off time, default 30) and audio (grants RECORD_AUDIO, pulls the WAVs to
 #       $OUTDIR/<label>-audio/), io (storage speed; drops the page cache before reads, root) and codecs
 #       (codec list + decode test of test clips that ffmpeg on this host makes once and that are pushed once).
-#       --codecs-parallel N (2 to 6): instead of that decode test, 1 to N hardware decoders at once for every clip, then one of every kind, every picture
+#       --codecs-parallel N (1 to 6): instead of that decode test, 1 to N hardware decoders at once for every clip, then one of every kind, every picture
 #       compared with the software decoder's, and the speed of each.
+#       --codecs-input-size N: with --codecs-parallel, the max-input-size the hardware decoders get: -1 none, else N bytes (default: what the clip says)
 #       sensors (light/proximity/accelerometer rate, latency, noise), net (Wi-Fi against tools/netserver.py on this
 #       host: connect, down/upload, UDP jitter, DNS) and ble (LE scan for --duration s, e.g. 60). Do not run net or ble
 #       on two units at the same time (shared air).
@@ -191,7 +192,7 @@ for s in d.get('scenes', []):
                   + (('ERROR ' + x['error']) if x.get('error') else f"{f(x.get('fps'))} fps {'realtime' if x.get('realtime') else 'TOO SLOW'}"))
         for x in e.get('parallel') or []:
             print(f"    {x.get('clip', '?'):<24} " + (('ERROR ' + x['error']) if x.get('error') else f"{x['decoders']} at once  wrong {x['wrong_frames']}  missing {x['missing_frames']}"
-                  f" of {x['pictures']}  fps {x['fps_each']}  start {x['start_ms']} ms  largest input {x['biggest_input']}"
+                  f" of {x['pictures']}  fps {x['fps_each']}  start {x['start_ms']} ms  largest input {x['biggest_input']}  hint {x.get('input_hint', '-')}  input buffer {x.get('input_capacity', '-')}"
                   f"{'  ERRORS ' + str(x['errors']) if x['errors'] else ''}"))
     if e.get('kind') == 'net':
         w = e.get('wifi') or {}; u = e.get('udp') or {}; c = e.get('connect') or {}
@@ -788,6 +789,7 @@ while [ $# -gt 0 ]; do
     --hadash-fixed) AMARGS+=(--ei hadash_fixed "$2"); shift 2;;
     --hadash-cards) AMARGS+=(--es hadash_cards "$2"); shift 2;;
     --codecs-parallel) AMARGS+=(--ei codecs_parallel "$2"); shift 2;;
+    --codecs-input-size) AMARGS+=(--ei codecs_input_size "$2"); shift 2;;
     --web-anims) AMARGS+=(--ei web_anims "$2"); shift 2;;
     --web-raf) AMARGS+=(--ei web_raf "$2"); shift 2;;
     --web-css) [ -n "$2" ] && AMARGS+=(--es web_css_b64 "$(printf '%s' "$2" | base64 -w0)"); shift 2;;
