@@ -47,6 +47,9 @@
 #       (codec list + decode test of test clips that ffmpeg on this host makes once and that are pushed once).
 #       --codecs-parallel N (1 to 6): instead of that decode test, 1 to N hardware decoders at once for every clip, then one of every kind, every picture
 #       compared with the software decoder's, and the speed of each.
+#       --codecs-paced S: instead of the decode test, play every clip S seconds at its own rate in the hardware and in the
+#       software decoder and count late pictures and stalls; --codecs-only NAME-PART and --codecs-decoder hw|sw narrow it;
+#       --codecs-render ts|now|none: show each picture with its time stamp (default), at once, or not at all.
 #       --codecs-input-size N: with --codecs-parallel, the max-input-size the hardware decoders get: -1 none, else N bytes (default: what the clip says)
 #       sensors (light/proximity/accelerometer rate, latency, noise), net (Wi-Fi against tools/netserver.py on this
 #       host: connect, down/upload, UDP jitter, DNS) and ble (LE scan for --duration s, e.g. 60). Do not run net or ble
@@ -190,6 +193,10 @@ for s in d.get('scenes', []):
         for x in e.get('decode') or []:
             print(f"    {x.get('clip', '?'):<18} {str(x.get('decoder')):<34} {'hw' if x.get('hardware') else 'sw'}  "
                   + (('ERROR ' + x['error']) if x.get('error') else f"{f(x.get('fps'))} fps {'realtime' if x.get('realtime') else 'TOO SLOW'}"))
+        for x in e.get('paced') or []:
+            print(f"    {x.get('clip', '?'):<18} {str(x.get('decoder')):<34} {'hw' if x.get('hardware') else 'sw'}  "
+                  + (('ERROR ' + x['error']) if x.get('error') else 'no decoder' if 'shown' not in x else
+                     f"late {f(x.get('late_pct'), 2)} %  stalls {x['stalls']}  {f(x.get('fps_shown'))} fps shown  first picture {x.get('first_frame_ms')} ms"))
         for x in e.get('parallel') or []:
             print(f"    {x.get('clip', '?'):<24} " + (('ERROR ' + x['error']) if x.get('error') else f"{x['decoders']} at once  wrong {x['wrong_frames']}  missing {x['missing_frames']}"
                   f" of {x['pictures']}  fps {x['fps_each']}  start {x['start_ms']} ms  largest input {x['biggest_input']}  hint {x.get('input_hint', '-')}  input buffer {x.get('input_capacity', '-')}"
@@ -789,6 +796,10 @@ while [ $# -gt 0 ]; do
     --hadash-fixed) AMARGS+=(--ei hadash_fixed "$2"); shift 2;;
     --hadash-cards) AMARGS+=(--es hadash_cards "$2"); shift 2;;
     --codecs-parallel) AMARGS+=(--ei codecs_parallel "$2"); shift 2;;
+    --codecs-paced) AMARGS+=(--ei codecs_paced "$2"); CPACED="$2"; shift 2;;
+    --codecs-only) AMARGS+=(--es codecs_only "$2"); shift 2;;
+    --codecs-decoder) AMARGS+=(--es codecs_decoder "$2"); shift 2;;
+    --codecs-render) AMARGS+=(--es codecs_render "$2"); shift 2;;
     --codecs-input-size) AMARGS+=(--ei codecs_input_size "$2"); shift 2;;
     --web-anims) AMARGS+=(--ei web_anims "$2"); shift 2;;
     --web-raf) AMARGS+=(--ei web_raf "$2"); shift 2;;
@@ -838,7 +849,7 @@ IO=0; [[ ",$SCENES," == *",io,"* ]] && IO=1              # write + 3 steps of up
 CODECS=0; [[ ",$SCENES," == *",codecs,"* ]] && CODECS=1  # 8 s per clip and decoder
 NET=0; [[ ",$SCENES," == *",net,"* ]] && NET=1           # 3 x (10 s down + 10 s up) + udp 4 s + connects
 BLE=0; [[ ",$SCENES," == *",ble,"* ]] && BLE=1
-TIMEOUT="${TIMEOUT:-$(( NSC * (DUR + WARM + 15) + 90 + GUIDED * 120 + MEM * (MEM_BASE + 120 + MEM_HOLD + MEM_REL + 30) + SPM * (SPIT * 180 + 120) + WAKE * WAKE_N * (WAKE_WAIT + 12) + TOUCH * 40 + DRAG * 30 + AUDIO * 90 + IO * 150 + CODECS * 300 + NET * 90 ))}"
+TIMEOUT="${TIMEOUT:-$(( NSC * (DUR + WARM + 15) + 90 + GUIDED * 120 + MEM * (MEM_BASE + 120 + MEM_HOLD + MEM_REL + 30) + SPM * (SPIT * 180 + 120) + WAKE * WAKE_N * (WAKE_WAIT + 12) + TOUCH * 40 + DRAG * 30 + AUDIO * 90 + IO * 150 + CODECS * 600 + ${CPACED:-0} * 40 + NET * 90 ))}"
 RUNID="$(date +%Y%m%d%H%M%S)-$$-$RANDOM"
 
 mkdir -p "$OUTDIR"
@@ -861,7 +872,7 @@ fi
 # files dir, label media_rw_data_file with the app's categories (taken from its private data dir). No-op without root.
 app_own() {
   "$ADB" shell "[ \$(id -u) = 0 ] || exit 0
-    o=\$(stat -c %u:%g /sdcard/Android/data/$PKG/files 2>/dev/null); [ -n \"\$o\" ] && chown -R \$o $1
+    u=\$(stat -c %u /data/data/$PKG 2>/dev/null); [ -n \"\$u\" ] && chown -R \$u:ext_data_rw /sdcard/Android/data/$PKG/files
     c=\$(ls -Zd /data/data/$PKG 2>/dev/null | sed -n 's/^[^ ]*:s0\\(:[^ ]*\\) .*/\\1/p')
     [ -n \"\$c\" ] && chcon -R u:object_r:media_rw_data_file:s0\$c $1" >/dev/null 2>&1 || true
 }
@@ -891,7 +902,7 @@ if [ "$SPM" = 1 ]; then
   app_own "$SPD"
 fi
 # codecs: royalty-free test patterns (ffmpeg testsrc2), generated once on this host and pushed once per set.
-CLIPS_VER=2
+CLIPS_VER=3
 if [ "$CODECS" = 1 ]; then
   CC="${XDG_CACHE_HOME:-$HOME/.cache}/tsvbench/clips-v$CLIPS_VER"
   if [ ! -f "$CC/VERSION.txt" ]; then
@@ -908,6 +919,12 @@ if [ "$CODECS" = 1 ]; then
     mk vp8-720p30.webm 1280x720 30 -c:v libvpx -b:v 4M
     mk vp9-720p30.webm 1280x720 30 -c:v libvpx-vp9 -b:v 3M -row-mt 1
     mk vp9-1080p30.webm 1920x1080 30 -c:v libvpx-vp9 -b:v 5M -row-mt 1
+    mk avc-720p60.mp4 1280x720 60 -c:v libx264 -profile:v high -b:v 6M
+    mk hevc-720p30.mp4 1280x720 30 -c:v libx265 -tag:v hvc1 -b:v 2500k -x265-params log-level=error
+    mk hevc-720p60.mp4 1280x720 60 -c:v libx265 -tag:v hvc1 -b:v 4M -x265-params log-level=error
+    mk hevc-1080p60.mp4 1920x1080 60 -c:v libx265 -tag:v hvc1 -b:v 8M -x265-params log-level=error
+    mk vp9-720p60.webm 1280x720 60 -c:v libvpx-vp9 -b:v 4500k -row-mt 1
+    mk vp9-1080p60.webm 1920x1080 60 -c:v libvpx-vp9 -b:v 8M -row-mt 1
     echo "tsvbench clips v$CLIPS_VER (ffmpeg testsrc2, 4 s each)" > "$CC/VERSION.txt"
   fi
   CD="/sdcard/Android/data/$PKG/files/clips"
@@ -952,7 +969,12 @@ SINCE="$("$ADB" shell "date '+%m-%d %H:%M:%S.000'" | tr -d '\r')"
 LOGTAGS=(TsvBench:I); [ "$APP" = flutter ] && LOGTAGS+=(flutter:I)
 "$ADB" logcat -v brief -T "$SINCE" -s "${LOGTAGS[@]}" > "$LOG" 2>&1 &
 LCPID=$!
-trap 'kill $LCPID 2>/dev/null || true; arm_restore; rm -f "$TMP"' EXIT
+screen_restore() {
+  [ -n "${STAYON:-}" ] || return 0
+  "$ADB" shell dumpsys power 2>/dev/null | grep -q 'mWakefulness=Awake' || echo "WARNING: the screen was off at the end of the run; do not trust these numbers" >&2
+  case "$STAYON" in null) "$ADB" shell settings delete global stay_on_while_plugged_in;; *) "$ADB" shell settings put global stay_on_while_plugged_in "$STAYON";; esac >/dev/null 2>&1 || true
+}
+trap 'kill $LCPID 2>/dev/null || true; arm_restore; screen_restore; rm -f "$TMP"' EXIT
 # drm_hwcomposer resets its "since last dumpsys request" statistics on every dump: dump once now so
 # the dump after the run covers exactly this run (no-op on devices without drm_hwcomposer)
 "$ADB" shell dumpsys SurfaceFlinger >/dev/null 2>&1 || true
@@ -963,7 +985,16 @@ if [ "$SAMPLER" = 1 ]; then
   "$ADB" shell "end=\$((\$(date +%s) + $TIMEOUT + 60)); while [ \$(date +%s) -lt \$end ]; do $SYS_SH; sleep 1; done" \
     > "$SYSF" 2>/dev/null &
   SMPID=$!
-  trap 'kill $LCPID $SMPID 2>/dev/null || true; arm_restore; rm -f "$TMP"' EXIT
+  trap 'kill $LCPID $SMPID 2>/dev/null || true; arm_restore; screen_restore; rm -f "$TMP"' EXIT
+fi
+# The screen must be on for the whole run: a screen that sleeps gives numbers of a device that draws nothing.
+# (The wake scene switches it off and on itself.)
+STAYON=""
+if [ "$WAKE" = 0 ]; then
+  STAYON="$("$ADB" shell settings get global stay_on_while_plugged_in | tr -d '\r')"
+  "$ADB" shell "svc power stayon true; input keyevent KEYCODE_WAKEUP; wm dismiss-keyguard" >/dev/null 2>&1 || true
+  sleep 1
+  "$ADB" shell dumpsys power | grep -q 'mWakefulness=Awake' || { echo "the screen does not stay on: not measuring" >&2; exit 1; }
 fi
 "$ADB" shell am start -W -n "$PKG/.MainActivity" --ez autorun true --es label "$LABEL" \
   --es runid "$RUNID" "${AMARGS[@]}" >/dev/null

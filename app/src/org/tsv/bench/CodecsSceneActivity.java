@@ -31,6 +31,10 @@ import java.util.Arrays;
  *   3. parallel (only with intent extra "codecs_parallel" N, 2 to 6; replaces step 2): every clip in its hardware decoder, first
  *      alone, then in 2 to N decoders at the same time, and at the end one clip of every kind together. Every picture's checksum is compared with the software decoder's
  *      (decoding is bit exact for these kinds), so a wrong or missing picture shows. A second pass without checksums gives the speed.
+ *   4. paced (only with intent extra "codecs_paced" S; replaces step 2): every clip is played for S seconds at its own
+ *      frame rate, once in the hardware and once in the software decoder. A picture that is ready more than one frame
+ *      time after its moment is dropped ("late"); more than 250 ms behind counts as a stall and the clock moves on.
+ *      "codecs_only" (part of a clip name) and "codecs_decoder" (hw or sw) narrow it down.
  * Without pushed clips only the list is made.
  */
 public class CodecsSceneActivity extends SceneActivity implements SurfaceHolder.Callback {
@@ -68,7 +72,11 @@ public class CodecsSceneActivity extends SceneActivity implements SurfaceHolder.
     protected boolean selfTimed() { return true; }
 
     @Override
-    protected long extraTimeoutMs() { return getIntent().getIntExtra("codecs_parallel", 0) >= 2 ? 900000 : 300000; }
+    protected long extraTimeoutMs() {
+        int paced = getIntent().getIntExtra("codecs_paced", 0);
+        if (paced > 0) return 300000 + 40000L * paced;
+        return getIntent().getIntExtra("codecs_parallel", 0) >= 2 ? 900000 : 600000;
+    }
 
     @Override
     protected void onMeasureStart() {
@@ -82,7 +90,12 @@ public class CodecsSceneActivity extends SceneActivity implements SurfaceHolder.
                 inputSize = getIntent().getIntExtra("codecs_input_size", 0);
                 int par = Math.min(6, getIntent().getIntExtra("codecs_parallel", 0));
                 if (clips != null) Arrays.sort(clips);
-                if (clips != null && par < 1) {
+                int paced = getIntent().getIntExtra("codecs_paced", 0);
+                if (clips != null && paced > 0) {
+                    paced(clips, paced, dec);
+                    out.put("paced", dec);
+                    dec = new JSONArray();
+                } else if (clips != null && par < 1) {
                     for (File c : clips) for (JSONObject r : decodeAll(c)) dec.put(r);
                 } else if (clips == null) {
                     out.put("note", "no clips pushed: codec list only");
@@ -238,6 +251,110 @@ public class CodecsSceneActivity extends SceneActivity implements SurfaceHolder.
             ex.release();
         }
         return o;
+    }
+
+    private void paced(File[] clips, int seconds, JSONArray res) throws Exception {
+        String only = getIntent().getStringExtra("codecs_only"), which = getIntent().getStringExtra("codecs_decoder");
+        for (File clip : clips) {
+            if (only != null && !clip.getName().contains(only)) continue;
+            String m = mime(clip);
+            if (m == null) continue;
+            for (boolean hw : new boolean[] { true, false }) {
+                if (which != null && !which.equals(hw ? "hw" : "sw")) continue;
+                String name = decoder(m, hw);
+                JSONObject o = new JSONObject().put("clip", clip.getName()).put("hardware", hw)
+                        .put("decoder", name == null ? JSONObject.NULL : name);
+                if (name != null) play(clip, name, seconds, o);
+                res.put(o);
+            }
+        }
+    }
+
+    /** One clip in one decoder at the clip's own rate, looped for the given time. */
+    private void play(File clip, String codec, int seconds, JSONObject o) throws JSONException {
+        MediaExtractor ex = new MediaExtractor();
+        MediaCodec c = null;
+        try {
+            setSource(ex, clip);
+            int track = -1;
+            for (int i = 0; i < ex.getTrackCount() && track < 0; i++)
+                if (ex.getTrackFormat(i).getString(MediaFormat.KEY_MIME).startsWith("video/")) track = i;
+            ex.selectTrack(track);
+            MediaFormat f = ex.getTrackFormat(track);
+            int clipFps = f.containsKey(MediaFormat.KEY_FRAME_RATE) ? f.getInteger(MediaFormat.KEY_FRAME_RATE) : 30;
+            long periodNs = 1_000_000_000L / clipFps, t0 = SystemClock.elapsedRealtime();
+            o.put("clip_fps", clipFps);
+            o.put("t_start_ms", t0);
+            c = MediaCodec.createByCodecName(codec);
+            c.configure(f, surface, null, 0);
+            c.start();
+            String render = getIntent().getStringExtra("codecs_render");   // ts (default), now, none
+            MediaCodec.BufferInfo bi = new MediaCodec.BufferInfo();
+            long base = 0, first = -1, offsetUs = 0, lastUs = 0;
+            int held = -1;   // picture waiting for its moment; the input keeps being fed meanwhile
+            long heldPts = 0;
+            int shown = 0, late = 0, stalls = 0, minutes = (seconds + 59) / 60;
+            int[] shownMin = new int[minutes], lateMin = new int[minutes];
+            JSONArray lateAt = new JSONArray();   // first late pictures: [picture number, ms behind]
+            while (SystemClock.elapsedRealtime() - (first < 0 ? t0 : first) < seconds * 1000L) {
+                if (first < 0 && SystemClock.elapsedRealtime() - t0 > 20000) throw new IllegalStateException("no picture in 20 s");
+                for (int ii = c.dequeueInputBuffer(0); ii >= 0; ii = c.dequeueInputBuffer(0)) {
+                    ByteBuffer b = c.getInputBuffer(ii);
+                    int n = ex.readSampleData(b, 0);
+                    if (n < 0) {
+                        offsetUs = lastUs + periodNs / 1000;
+                        ex.seekTo(0, MediaExtractor.SEEK_TO_CLOSEST_SYNC);
+                        n = ex.readSampleData(b, 0);
+                    }
+                    if (n < 0) throw new IllegalStateException("empty clip");
+                    long us = offsetUs + ex.getSampleTime();
+                    lastUs = Math.max(lastUs, us);
+                    c.queueInputBuffer(ii, 0, n, us, 0);
+                    ex.advance();
+                }
+                if (held >= 0) {
+                    if (System.nanoTime() < base + heldPts - periodNs) { Thread.sleep(1); continue; }
+                    if ("now".equals(render)) c.releaseOutputBuffer(held, true);
+                    else if ("none".equals(render)) c.releaseOutputBuffer(held, false);
+                    else c.releaseOutputBuffer(held, base + heldPts);
+                    held = -1;
+                    continue;
+                }
+                int oi = c.dequeueOutputBuffer(bi, 2000);
+                if (oi < 0) continue;
+                long now = System.nanoTime(), pts = bi.presentationTimeUs * 1000;
+                if (first < 0) {
+                    first = SystemClock.elapsedRealtime();
+                    base = now + 100_000_000L - pts;
+                }
+                int min = (int) Math.min(minutes - 1, (SystemClock.elapsedRealtime() - first) / 60000);
+                long behind = now - (base + pts);
+                if (behind > 250_000_000L) { stalls++; base += behind; }
+                if (behind > periodNs) {
+                    if (lateAt.length() < 40) lateAt.put(new JSONArray().put(shown + late).put(behind / 1_000_000));
+                    late++; lateMin[min]++;
+                    c.releaseOutputBuffer(oi, false);
+                } else {
+                    held = oi;
+                    heldPts = pts;
+                    shown++; shownMin[min]++;
+                }
+            }
+            long end = SystemClock.elapsedRealtime();
+            o.put("t_end_ms", end);
+            o.put("first_frame_ms", first < 0 ? JSONObject.NULL : (Object) (first - t0));
+            o.put("shown", shown).put("late", late).put("stalls", stalls);
+            Stats.put(o, "late_pct", shown + late > 0 ? late * 100.0 / (shown + late) : 100);
+            Stats.put(o, "fps_shown", first > 0 && end > first ? shown * 1000.0 / (end - first) : 0);
+            JSONArray sm = new JSONArray(), lm = new JSONArray();
+            for (int i = 0; i < minutes; i++) { sm.put(shownMin[i]); lm.put(lateMin[i]); }
+            o.put("shown_per_min", sm).put("late_per_min", lm).put("late_at", lateAt);
+        } catch (Exception e) {
+            o.put("error", e.getClass().getSimpleName() + ": " + e.getMessage());
+        } finally {
+            if (c != null) { try { c.stop(); } catch (Exception ignored) { } c.release(); }
+            ex.release();
+        }
     }
 
     /** max-input-size for the hardware decoders of the parallel test: 0 as the clip says, -1 left out, else this value. */
